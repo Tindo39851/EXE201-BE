@@ -26,7 +26,7 @@ spring:
 
 jwt:
   # Base64-encoded 256-bit or longer key for HS256/HS384/HS512
-  secret: ${JWT_SECRET:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
+  secret: ${JWT_SECRET}
   issuer: gametrust.gg
   # 15 minutes (in milliseconds)
   expiration: ${JWT_EXPIRATION:900000}

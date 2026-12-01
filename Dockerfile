@@ -14,5 +14,6 @@ RUN addgroup -S gametrust && adduser -S gametrust -G gametrust
 COPY --from=build /app/target/backend-0.0.1-SNAPSHOT.jar app.jar
 
 USER gametrust
-EXPOSE 10000
+EXPOSE 5000
+ENV PORT=5000
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

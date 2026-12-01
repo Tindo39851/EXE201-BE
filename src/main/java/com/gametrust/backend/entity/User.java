@@ -29,7 +29,7 @@ public class User {
     private int reputationScore = 100;
 
     @Field("walletBalance")
-    private double walletBalance = 150000.0; // 150,000 VNĐ
+    private double walletBalance = 0.0;
 
     @Field("avatarUrl")
     private String avatarUrl;
