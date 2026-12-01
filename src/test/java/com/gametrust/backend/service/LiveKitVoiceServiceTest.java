@@ -18,6 +18,7 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 
 import java.util.List;
 import java.util.Map;
@@ -170,6 +171,60 @@ class LiveKitVoiceServiceTest {
         properties.setTokenTtlSeconds(3600);
         assertThrows(IllegalStateException.class,
                 () -> service.createJoinToken("valorant_voice_1", member));
+    }
+
+    @Test
+    void rejectsPasswordProtectedRoomWithoutPasswordWhenNotPresent() {
+        Document room = voiceRoom(false, 10, "owner-1");
+        room.put("passwordHash", new BCryptPasswordEncoder().encode("secret123"));
+        whenRoom(room);
+        when(mongoTemplate.count(any(Query.class), eq("voice_room_members"))).thenReturn(0L);
+
+        assertThrows(AccessDeniedException.class,
+                () -> service.createJoinToken("valorant_voice_1", null, member));
+    }
+
+    @Test
+    void rejectsPasswordProtectedRoomWithWrongPassword() {
+        Document room = voiceRoom(false, 10, "owner-1");
+        room.put("passwordHash", new BCryptPasswordEncoder().encode("secret123"));
+        whenRoom(room);
+        when(mongoTemplate.count(any(Query.class), eq("voice_room_members"))).thenReturn(0L);
+
+        assertThrows(AccessDeniedException.class,
+                () -> service.createJoinToken("valorant_voice_1", "wrong-pass", member));
+    }
+
+    @Test
+    void allowsPasswordProtectedRoomWithValidPassword() {
+        Document room = voiceRoom(false, 10, "owner-1");
+        room.put("passwordHash", new BCryptPasswordEncoder().encode("secret123"));
+        whenRoom(room);
+        when(mongoTemplate.count(any(Query.class), eq("voice_room_members"))).thenReturn(0L);
+
+        assertNotNull(service.createJoinToken("valorant_voice_1", "secret123", member).participantToken());
+    }
+
+    @Test
+    void allowsPasswordProtectedRoomForOwnerWithoutPassword() {
+        Document room = voiceRoom(false, 10, "user-123");
+        room.put("passwordHash", new BCryptPasswordEncoder().encode("secret123"));
+        whenRoom(room);
+        when(mongoTemplate.count(any(Query.class), eq("voice_room_members"))).thenReturn(0L);
+
+        assertNotNull(service.createJoinToken("valorant_voice_1", null, member).participantToken());
+    }
+
+    @Test
+    void allowsPasswordProtectedRoomWhenAlreadyPresent() {
+        Document room = voiceRoom(false, 10, "owner-1");
+        room.put("passwordHash", new BCryptPasswordEncoder().encode("secret123"));
+        whenRoom(room);
+        when(mongoTemplate.count(any(Query.class), eq("voice_room_members"))).thenReturn(1L);
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("voice_room_members")))
+                .thenReturn(new Document("roomId", "valorant_voice_1"));
+
+        assertNotNull(service.createJoinToken("valorant_voice_1", null, member).participantToken());
     }
 
     private void whenRoom(Document room) {

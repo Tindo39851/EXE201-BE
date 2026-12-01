@@ -257,6 +257,9 @@ public class PlatformService {
                 "player_profiles"
         );
         String recipientUsername = target != null ? target.getString("username") : playerId;
+        if (username != null && (username.equalsIgnoreCase(recipientUsername) || username.equalsIgnoreCase(playerId))) {
+            throw new BadRequestException("Bạn không thể tự gửi lời mời cho chính mình.");
+        }
 
         String id = "inv_" + shortId();
         Map<String, Object> invite = doc(
@@ -285,23 +288,37 @@ public class PlatformService {
 
     public Map<String, Object> respondToInvite(String inviteId, boolean accept, String username) {
         Document invite = findOne("player_invites", "id", inviteId, "Invite not found");
+        String currentStatus = invite.getString("status");
+        if (currentStatus != null && !"PENDING".equalsIgnoreCase(currentStatus)) {
+            throw new BadRequestException("Lời mời này đã được xử lý trước đó.");
+        }
         String recipient = (String) invite.get("recipientUsername");
         if (recipient == null) recipient = (String) invite.get("playerId");
         String inviter = (String) invite.get("invitedBy");
 
-        if (username == null || (!username.equalsIgnoreCase(recipient) && !username.equalsIgnoreCase(inviter))) {
-            throw new BadRequestException("You are not authorized to respond to this invite");
+        boolean isRecipient = username != null && username.equalsIgnoreCase(recipient);
+        boolean isInviter = username != null && username.equalsIgnoreCase(inviter);
+        if (!isRecipient && !isInviter) {
+            throw new BadRequestException("Bạn không có quyền xử lý lời mời này.");
+        }
+        if (accept && !isRecipient) {
+            throw new BadRequestException("Chỉ người được mời mới có thể chấp nhận lời mời này.");
         }
 
+        String nextStatus = accept ? "ACCEPTED" : (isRecipient ? "DECLINED" : "CANCELLED");
+        String responseMessage = accept
+                ? "Đã chấp nhận lời mời! Đang vào phòng đội."
+                : (isRecipient ? "Đã từ chối lời mời." : "Đã hủy lời mời.");
+
         Query query = Query.query(Criteria.where("id").is(inviteId));
-        Update update = new Update().set("status", accept ? "ACCEPTED" : "DECLINED").set("updatedAt", Instant.now());
+        Update update = new Update().set("status", nextStatus).set("updatedAt", Instant.now());
         mongoTemplate.updateFirst(query, update, "player_invites");
         String roomId = (String) invite.get("roomId");
         return doc(
                 "success", true,
-                "message", accept ? "Invite accepted! Joined squad lobby." : "Invite declined.",
+                "message", responseMessage,
                 "roomId", roomId,
-                "status", accept ? "ACCEPTED" : "DECLINED"
+                "status", nextStatus
         );
     }
 
@@ -891,12 +908,12 @@ public class PlatformService {
 
         if (!isPremium) {
             result.put("unlocked", false);
-            result.put("message", "Tính năng AI Room Recommendation chỉ dành riêng cho tài khoản GameTrust Premium. Nâng cấp ngay để mở khóa thuật toán gợi ý phòng uy tín và chống nick clone!");
+            result.put("message", "Tính năng AI Room Recommendation chỉ dành riêng cho tài khoản GameTrust Premium. Nâng cấp ngay để mở khóa gợi ý phòng theo mô tả và dữ liệu phòng thực tế!");
             result.put("features", List.of(
-                    "Đánh giá chất lượng phòng dựa trên tỉ lệ hoàn thành trận (>98%)",
-                    "Phát hiện hành vi gian lận (tạo acc ảo, tự vote, vote chéo)",
-                    "Bộ lọc đồng đội theo phong cách chơi, rank, server, vai trò và ngôn ngữ",
-                    "Ưu tiên kết nối phòng voice SFU HD với ping thấp nhất"
+                    "Đề xuất phòng Voice thực tế theo mô tả, bậc rank, chế độ chơi và chỗ trống",
+                    "Hiển thị đúng số người đang hoạt động và điểm uy tín thật từ hồ sơ chủ phòng",
+                    "Bộ lọc đồng đội theo phong cách chơi, rank, khu vực, vai trò và ngôn ngữ",
+                    "Ưu tiên kết nối phòng voice LiveKit trực tiếp theo tình trạng chỗ trống"
             ));
             result.put("recommendations", List.of());
             return result;
@@ -943,41 +960,54 @@ public class PlatformService {
             int capacity = r.getInteger("capacity", 5);
             long online = mongoTemplate.count(Query.query(Criteria.where("roomId").is(roomId)), "voice_room_members");
 
-            String ownerUsername = r.getString("ownerUsername");
-            double ownerRep = 95.0;
-            if (ownerUsername != null) {
+            String rankTarget = roomString(r, "rankRequirement");
+            if (rankTarget.isBlank()) rankTarget = "Tất cả rank";
+            String playMode = roomString(r, "playMode");
+            if (playMode.isBlank()) playMode = "Giao lưu";
+            boolean isDefaultRoom = Boolean.TRUE.equals(r.getBoolean("isDefault"));
+
+            String ownerUsername = roomString(r, "ownerUsername");
+            Double ownerRepScore = null;
+            if (!ownerUsername.isBlank()) {
                 Document ownerProfile = mongoTemplate.findOne(Query.query(Criteria.where("username").is(ownerUsername)), Document.class, "player_profiles");
                 if (ownerProfile != null && ownerProfile.get("repScore") != null) {
                     double raw = ((Number) ownerProfile.get("repScore")).doubleValue();
-                    ownerRep = raw <= 10.0 ? raw * 10.0 : raw;
+                    ownerRepScore = Math.round((raw <= 10.0 ? raw * 10.0 : raw) * 10.0) / 10.0;
                 }
             }
 
-            double fairPlayScore = Math.min(99.9, Math.max(92.0, 94.0 + (ownerRep - 80.0) * 0.28));
-            double completionRate = Math.min(100.0, Math.max(94.0, 96.0 + (ownerRep - 80.0) * 0.18));
-            double retentionScore = Math.min(99.5, 93.0 + (online > 0 ? 5.0 : 0.0));
-            double qualityScore = (fairPlayScore * 0.4) + (completionRate * 0.3)
-                    + (retentionScore * 0.2) + (online > 0 && online < capacity ? 10.0 : 0.0);
+            String description = roomString(r, "description");
+            List<String> personalityTags = roomStringList(r, "personalityTags");
+
+            double qualityScore = 0.0;
+            if (online > 0 && online < capacity) qualityScore += 40.0;
+            else if (online < capacity) qualityScore += 10.0;
+            if (ownerRepScore != null) qualityScore += ownerRepScore * 0.3;
+            if (!description.isBlank() || !personalityTags.isEmpty()) qualityScore += 10.0;
+
             PreferenceMatch preferenceMatch = scoreRoomPreference(cleanPreference, r);
             double compositeScore = cleanPreference.isBlank()
                     ? qualityScore
                     : (qualityScore * 0.55) + (preferenceMatch.score() * 0.45);
 
-            String description = roomString(r, "description");
-            List<String> personalityTags = roomStringList(r, "personalityTags");
+            boolean hasVerifiedHistory = ownerRepScore != null && !isDefaultRoom;
 
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", roomId);
             item.put("realRoomId", roomId);
             item.put("roomName", roomName != null ? roomName : "Phòng Voice GameTrust");
             item.put("game", rGameId != null ? rGameId : (game != null ? game : "Valorant"));
-            item.put("rankTarget", "Đấu Xếp Hạng & Tryhard");
-            item.put("fairPlayScore", Math.round(fairPlayScore * 10.0) / 10.0);
-            item.put("completionRate", Math.round(completionRate * 10.0) / 10.0);
-            item.put("retentionScore", Math.round(retentionScore * 10.0) / 10.0);
-            item.put("antiFraudVerified", true);
+            item.put("rankTarget", rankTarget);
+            item.put("playMode", playMode);
+            item.put("onlineCount", (int) online);
+            item.put("capacity", capacity);
             item.put("slotsAvailable", online + "/" + capacity);
-            item.put("voiceStatus", "LiveKit HD 128kbps Active");
+            item.put("ownerUsername", ownerUsername.isBlank() ? "Hệ thống" : ownerUsername);
+            item.put("ownerRepScore", ownerRepScore);
+            item.put("isDefaultRoom", isDefaultRoom);
+            item.put("hasVerifiedHistory", hasVerifiedHistory);
+            item.put("dataSource", "Dữ liệu trực tiếp từ phòng Voice");
+            item.put("voiceStatus", "LiveKit Voice");
             item.put("description", description);
             item.put("personalityTags", personalityTags);
             item.put("preferenceMatchScore", Math.round(preferenceMatch.score() * 10.0) / 10.0);
@@ -991,8 +1021,11 @@ public class PlatformService {
 
         for (Map<String, Object> rec : top3) {
             String rName = (String) rec.get("roomName");
-            double fp = (Double) rec.get("fairPlayScore");
-            double cr = (Double) rec.get("completionRate");
+            String rankTarget = (String) rec.get("rankTarget");
+            String playMode = (String) rec.get("playMode");
+            int online = (Integer) rec.get("onlineCount");
+            int capacity = (Integer) rec.get("capacity");
+            Double ownerRepScore = (Double) rec.get("ownerRepScore");
             @SuppressWarnings("unchecked")
             List<String> traits = (List<String>) rec.getOrDefault("matchedTraits", List.of());
             @SuppressWarnings("unchecked")
@@ -1001,16 +1034,23 @@ public class PlatformService {
                     username,
                     (String) rec.get("game"),
                     rName,
-                    fp,
-                    cr,
+                    rankTarget,
+                    playMode,
+                    online,
+                    capacity,
+                    ownerRepScore,
                     cleanPreference,
                     (String) rec.getOrDefault("description", ""),
                     personalityTags
             );
             if (aiReason == null || aiReason.isBlank()) {
-                aiReason = traits.isEmpty()
-                        ? String.format("Phòng có độ tin cậy Fair-play %.1f%%, tỷ lệ hoàn thành trận %.1f%%, chủ phòng xác thực.", fp, cr)
-                        : String.format("Phù hợp yêu cầu %s; Fair-play %.1f%% và tỷ lệ hoàn thành %.1f%%.", String.join(", ", traits), fp, cr);
+                if (!traits.isEmpty()) {
+                    aiReason = String.format("Khớp tiêu chí: %s · %s · %d/%d người.", String.join(", ", traits), rankTarget, online, capacity);
+                } else if (online > 0) {
+                    aiReason = String.format("Phòng đang hoạt động với %d/%d thành viên (%s · %s).", online, capacity, rankTarget, playMode);
+                } else {
+                    aiReason = String.format("Phòng đang mở sẵn sàng ghép đội (%s · %s). Chưa có lịch sử đánh giá.", rankTarget, playMode);
+                }
             }
             rec.put("aiReason", aiReason);
         }
@@ -1023,8 +1063,11 @@ public class PlatformService {
             String username,
             String game,
             String roomName,
-            double fairPlay,
-            double completionRate,
+            String rankTarget,
+            String playMode,
+            int online,
+            int capacity,
+            Double ownerRepScore,
             String preference,
             String description,
             List<String> personalityTags) {
@@ -1035,18 +1078,21 @@ public class PlatformService {
         try {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("model", openAiProperties.getModel());
-            payload.put("instructions", "You are GameTrust Neural Matcher AI. Explain concisely in Vietnamese (1 sentence, max 30 words) why this room matches the user's stated preference. Only use supplied room metadata, fair-play, completion rate, and verified anti-fraud; never invent room traits.");
+            payload.put("instructions", "You are GameTrust Neural Matcher AI. Explain concisely in Vietnamese (1 sentence, max 30 words) why this room fits the user. Strictly cite only the provided real room metadata (rank, play mode, online/capacity, description, personality tags, owner reputation if present); never invent percentages or match history.");
             payload.put("input", List.of(Map.of(
                     "role", "user",
-                    "content", String.format("User: %s, Game: %s, Wanted room: %s, Room: %s, Room description: %s, Personality tags: %s, FairPlay: %.1f%%, Completion: %.1f%%",
-                            username != null ? username : "Operative",
+                    "content", String.format("User: %s, Game: %s, Wanted room: %s, Room: %s, Rank: %s, Mode: %s, Members: %d/%d, OwnerRep: %s, Room description: %s, Personality tags: %s",
+                            username != null ? username : "Người chơi",
                             game != null ? game : "Valorant",
                             preference.isBlank() ? "Không nêu" : preference,
                             roomName,
+                            rankTarget,
+                            playMode,
+                            online,
+                            capacity,
+                            ownerRepScore != null ? String.valueOf(ownerRepScore) : "Chưa có dữ liệu",
                             description.isBlank() ? "Không có" : description,
-                            personalityTags,
-                            fairPlay,
-                            completionRate)
+                            personalityTags)
             )));
             payload.put("max_output_tokens", 100);
 

@@ -91,6 +91,18 @@ public class PaymentController {
         return ApiResponse.success("Simulation completed", Map.of("success", ok, "orderCode", orderCode));
     }
 
+    @PostMapping("/cancel/{orderCode}")
+    public ApiResponse<Map<String, Object>> cancelOrder(
+            @PathVariable long orderCode,
+            @AuthenticationPrincipal UserPrincipal user) {
+        boolean cancelled = paymentService.cancelPendingOrder(
+                orderCode,
+                user != null ? user.getId() : null,
+                isAdmin(user)
+        );
+        return ApiResponse.success("Đã hủy lệnh nạp tiền đang chờ", Map.of("cancelled", cancelled, "orderCode", orderCode));
+    }
+
     /**
      * Manual reconciliation endpoint: user enters their GT transfer code (e.g. "GT891725")
      * from their bank biên lai → system finds and credits the matching order.

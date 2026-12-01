@@ -18,6 +18,7 @@ import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -32,6 +33,7 @@ public class LiveKitVoiceService {
     private final MongoTemplate mongoTemplate;
     private final LiveKitProperties properties;
     private final LiveKitRoomAdminService liveKitRoomAdminService;
+    private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
     public LiveKitVoiceService(MongoTemplate mongoTemplate, LiveKitProperties properties,
                                LiveKitRoomAdminService liveKitRoomAdminService) {
@@ -41,6 +43,10 @@ public class LiveKitVoiceService {
     }
 
     public VoiceJoinResponse createJoinToken(String roomId, UserPrincipal user) {
+        return createJoinToken(roomId, null, user);
+    }
+
+    public VoiceJoinResponse createJoinToken(String roomId, String password, UserPrincipal user) {
         validateConfiguration();
         Document room = mongoTemplate.findOne(
                 Query.query(Criteria.where("id").is(roomId)), Document.class, CHANNELS);
@@ -62,7 +68,13 @@ public class LiveKitVoiceService {
 
         long online = mongoTemplate.count(Query.query(Criteria.where("roomId").is(roomId)), VOICE_MEMBERS);
         int capacity = room.getInteger("capacity", 10);
-        boolean alreadyPresent = currentPresence != null;
+        boolean alreadyPresent = currentPresence != null && roomId.equals(currentPresence.getString("roomId"));
+        String passwordHash = room.getString("passwordHash");
+        if (passwordHash != null && !passwordHash.isBlank() && !canManage(room, user) && !alreadyPresent) {
+            if (password == null || password.isBlank() || !passwordEncoder.matches(password.trim(), passwordHash)) {
+                throw new AccessDeniedException("Mật khẩu phòng không chính xác");
+            }
+        }
         if (!alreadyPresent && online >= capacity) {
             throw new BadRequestException("This voice room is full");
         }

@@ -11,6 +11,7 @@ import com.gametrust.backend.exception.BadRequestException;
 import com.gametrust.backend.exception.UnauthorizedException;
 import com.gametrust.backend.repository.UserRepository;
 import com.gametrust.backend.repository.WalletTransactionRepository;
+import com.mongodb.client.result.UpdateResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.env.Environment;
@@ -179,16 +180,18 @@ public class PaymentService {
             response.setTransferNote(effectiveDescription);
 
             if (checkoutData.getQrCode() != null && !checkoutData.getQrCode().isBlank()) {
-                String encodedQr = URLEncoder.encode(checkoutData.getQrCode(), StandardCharsets.UTF_8);
+                String encodedQr = encodeUriComponent(checkoutData.getQrCode());
                 response.setQrImageUrl("https://api.qrserver.com/v1/create-qr-code/?size=300x300&margin=10&data=" + encodedQr);
-            } else {
+            } else if (response.getAccountNumber() != null && !response.getAccountNumber().isBlank()) {
                 String bin = (checkoutData.getBin() != null && !checkoutData.getBin().isBlank())
                         ? checkoutData.getBin()
                         : "970422";
                 response.setQrImageUrl("https://img.vietqr.io/image/" + bin + "-" + response.getAccountNumber()
                         + "-compact2.png?amount=" + amountVnd
-                        + "&addInfo=" + URLEncoder.encode(effectiveDescription, StandardCharsets.UTF_8)
-                        + "&accountName=" + URLEncoder.encode(response.getAccountName(), StandardCharsets.UTF_8));
+                        + "&addInfo=" + encodeUriComponent(effectiveDescription)
+                        + "&accountName=" + encodeUriComponent(response.getAccountName()));
+            } else {
+                response.setQrImageUrl(vietQrUrl);
             }
 
             WalletTransaction transaction = new WalletTransaction(
@@ -288,9 +291,14 @@ public class PaymentService {
             );
 
             if (updatedTx == null) {
-                // Idempotent retry: if transaction was marked SUCCESS but credit was interrupted, complete it now
-                optionalTx.ifPresent(this::ensureUserBalanceCredited);
-                log.info("[PAYMENT_IDEMPOTENT] OrderCode {} was already processed. Verified credit status.", orderCode);
+                if ("SUCCESS".equalsIgnoreCase(tx.getStatus())) {
+                    // Idempotent retry: if transaction was marked SUCCESS but credit was interrupted, complete it now
+                    ensureUserBalanceCredited(tx);
+                    log.info("[PAYMENT_IDEMPOTENT] OrderCode {} was already processed. Verified credit status.", orderCode);
+                } else {
+                    log.warn("[PAYMENT_NON_PENDING_WEBHOOK] OrderCode {} has terminal status {} when webhook arrived; skipping auto-credit.",
+                            orderCode, tx.getStatus());
+                }
                 return true;
             }
 
@@ -305,7 +313,10 @@ public class PaymentService {
     }
 
     public synchronized void ensureUserBalanceCredited(WalletTransaction tx) {
-        if (tx == null || tx.isCredited() || tx.getUserId() == null || "guest".equalsIgnoreCase(tx.getUserId())) {
+        if (tx == null || tx.isCredited()
+                || !"SUCCESS".equalsIgnoreCase(tx.getStatus())
+                || tx.getUserId() == null
+                || "guest".equalsIgnoreCase(tx.getUserId())) {
             return;
         }
 
@@ -574,6 +585,35 @@ public class PaymentService {
         return new PaymentStatusResponse(tx.getOrderCode(), "PENDING", tx.getAmountVnd(), false,
                 getBalance(tx.getUserId()),
                 "Giao dịch đang chờ xác nhận từ ngân hàng. Vui lòng thử lại sau ít phút.");
+    }
+
+    public boolean cancelPendingOrder(long orderCode, String userId, boolean isAdmin) {
+        if (userId == null || userId.isBlank() || "guest".equalsIgnoreCase(userId)) {
+            throw new UnauthorizedException("Vui lòng đăng nhập để hủy giao dịch.");
+        }
+        WalletTransaction tx = transactionRepository.findByOrderCode(orderCode)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy đơn hàng #" + orderCode));
+        if (!isAdmin && !userId.equals(tx.getUserId())) {
+            throw new UnauthorizedException("Bạn không có quyền hủy giao dịch này.");
+        }
+        if (!"PENDING".equalsIgnoreCase(tx.getStatus())) {
+            throw new BadRequestException("Chỉ có thể hủy giao dịch đang chờ xử lý.");
+        }
+        Query query = new Query(new Criteria().andOperator(
+                Criteria.where("id").is(tx.getId()),
+                Criteria.where("status").is("PENDING")
+        ));
+        Update update = new Update().set("status", "CANCELLED");
+        UpdateResult result = mongoTemplate.updateFirst(query, update, WalletTransaction.class);
+        if (result == null || result.getModifiedCount() == 0) {
+            throw new BadRequestException("Giao dịch không còn ở trạng thái chờ xử lý.");
+        }
+        return true;
+    }
+
+    private static String encodeUriComponent(String value) {
+        return URLEncoder.encode(value == null ? "" : value, StandardCharsets.UTF_8)
+                .replace("+", "%20");
     }
 
     public List<WalletTransaction> getTransactions(String userId) {

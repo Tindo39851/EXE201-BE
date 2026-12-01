@@ -7,6 +7,7 @@ import com.gametrust.backend.exception.BadRequestException;
 import com.gametrust.backend.exception.UnauthorizedException;
 import com.gametrust.backend.repository.UserRepository;
 import com.gametrust.backend.repository.WalletTransactionRepository;
+import com.mongodb.client.result.UpdateResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -21,7 +22,10 @@ import java.time.Instant;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -123,6 +127,72 @@ class PaymentServiceTest {
         when(environment.getProperty("PAYMENT_DEV_SIMULATION_ENABLED", Boolean.class)).thenReturn(false);
         assertThrows(BadRequestException.class, () ->
                 paymentService.simulateSuccess(654321L, "owner-id", false)
+        );
+    }
+
+    @Test
+    @DisplayName("Should allow owner to cancel a pending order")
+    void shouldAllowOwnerToCancelPendingOrder() {
+        WalletTransaction tx = new WalletTransaction(777888L, "owner-id", "Owner", 1.97, 50000, "GT777888");
+        tx.setStatus("PENDING");
+        when(transactionRepository.findByOrderCode(777888L)).thenReturn(Optional.of(tx));
+        when(mongoTemplate.updateFirst(any(), any(), eq(WalletTransaction.class)))
+                .thenReturn(UpdateResult.acknowledged(1L, 1L, null));
+
+        assertTrue(paymentService.cancelPendingOrder(777888L, "owner-id", false));
+        verify(mongoTemplate).updateFirst(any(), any(), eq(WalletTransaction.class));
+    }
+
+    @Test
+    @DisplayName("Should reject cancelling when order transitioned concurrently")
+    void shouldRejectCancelWhenOrderTransitionedConcurrently() {
+        WalletTransaction tx = new WalletTransaction(777888L, "owner-id", "Owner", 1.97, 50000, "GT777888");
+        tx.setStatus("PENDING");
+        when(transactionRepository.findByOrderCode(777888L)).thenReturn(Optional.of(tx));
+        when(mongoTemplate.updateFirst(any(), any(), eq(WalletTransaction.class)))
+                .thenReturn(UpdateResult.acknowledged(0L, 0L, null));
+
+        assertThrows(BadRequestException.class, () ->
+                paymentService.cancelPendingOrder(777888L, "owner-id", false)
+        );
+    }
+
+    @Test
+    @DisplayName("Should never credit CANCELLED or FAILED transaction")
+    void shouldNeverCreditCancelledOrFailedTransaction() {
+        WalletTransaction cancelledTx = new WalletTransaction(777889L, "owner-id", "Owner", 1.97, 50000, "GT777889");
+        cancelledTx.setStatus("CANCELLED");
+        WalletTransaction failedTx = new WalletTransaction(777890L, "owner-id", "Owner", 1.97, 50000, "GT777890");
+        failedTx.setStatus("FAILED");
+
+        paymentService.ensureUserBalanceCredited(cancelledTx);
+        paymentService.ensureUserBalanceCredited(failedTx);
+
+        verify(mongoTemplate, never()).updateFirst(any(), any(), eq(com.gametrust.backend.entity.User.class));
+        verify(mongoTemplate, never()).updateFirst(any(), any(), eq(WalletTransaction.class));
+    }
+
+    @Test
+    @DisplayName("Should reject cancelling another user's pending order")
+    void shouldRejectCancellingAnotherUsersPendingOrder() {
+        WalletTransaction tx = new WalletTransaction(777888L, "owner-id", "Owner", 1.97, 50000, "GT777888");
+        tx.setStatus("PENDING");
+        when(transactionRepository.findByOrderCode(777888L)).thenReturn(Optional.of(tx));
+
+        assertThrows(UnauthorizedException.class, () ->
+                paymentService.cancelPendingOrder(777888L, "other-user", false)
+        );
+    }
+
+    @Test
+    @DisplayName("Should reject cancelling an already completed order")
+    void shouldRejectCancellingAlreadyCompletedOrder() {
+        WalletTransaction tx = new WalletTransaction(777888L, "owner-id", "Owner", 1.97, 50000, "GT777888");
+        tx.setStatus("SUCCESS");
+        when(transactionRepository.findByOrderCode(777888L)).thenReturn(Optional.of(tx));
+
+        assertThrows(BadRequestException.class, () ->
+                paymentService.cancelPendingOrder(777888L, "owner-id", false)
         );
     }
 }

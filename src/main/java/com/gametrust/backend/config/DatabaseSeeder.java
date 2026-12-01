@@ -190,9 +190,11 @@ public class DatabaseSeeder implements CommandLineRunner {
                         "game_hubs"
                 );
             }
-            seedDefaultChannel(gameId + "_general", gameId, "general", "general", "TEXT", adminId, 1, null);
-            seedDefaultChannel(gameId + "_voice_1", gameId, "Squad Room 1", "squad-room-1", "VOICE", adminId, 2, 10);
-            seedDefaultChannel(gameId + "_voice_2", gameId, "Squad Room 2", "squad-room-2", "VOICE", adminId, 3, 10);
+            String[] voiceRoom1 = defaultVoiceRoomConfig(gameId, 1);
+            String[] voiceRoom2 = defaultVoiceRoomConfig(gameId, 2);
+            seedDefaultChannel(gameId + "_general", gameId, "general", "general", "TEXT", adminId, 1, null, null);
+            seedDefaultChannel(gameId + "_voice_1", gameId, voiceRoom1[0], "squad-room-1", "VOICE", adminId, 2, 10, voiceRoom1[1]);
+            seedDefaultChannel(gameId + "_voice_2", gameId, voiceRoom2[0], "squad-room-2", "VOICE", adminId, 3, 10, voiceRoom2[1]);
         }
 
         mongoTemplate.indexOps("game_hubs").ensureIndex(new Index().on("id", Sort.Direction.ASC).unique());
@@ -231,15 +233,44 @@ public class DatabaseSeeder implements CommandLineRunner {
         mongoTemplate.remove(Query.query(Criteria.where("id").nin(COMMUNITY_GAME_IDS)), "game_hubs");
     }
 
+    private String[] defaultVoiceRoomConfig(String gameId, int slot) {
+        return switch (gameId) {
+            case "league-of-legends" -> slot == 1
+                    ? new String[]{"LMHT · Flex 5v5 Leo Rank", "Leo Rank"}
+                    : new String[]{"LMHT · ARAM Giao Lưu", "Casual"};
+            case "valorant" -> slot == 1
+                    ? new String[]{"Valorant · Đấu Hạng 5v5", "Leo Rank"}
+                    : new String[]{"Valorant · Đấu Thường Chill", "Casual"};
+            case "lien-quan" -> slot == 1
+                    ? new String[]{"Liên Quân · Leo Rank 5v5", "Leo Rank"}
+                    : new String[]{"Liên Quân · Đấu Thường Vui Vẻ", "Đấu thường"};
+            case "free-fire" -> slot == 1
+                    ? new String[]{"Free Fire · Tử Chiến Squad 4", "Tử Chiến (CS)"}
+                    : new String[]{"Free Fire · Sinh Tồn Săn Booyah", "Sinh Tồn (BR)"};
+            default -> slot == 1
+                    ? new String[]{gameId + " · Phòng 1", "Leo Rank"}
+                    : new String[]{gameId + " · Phòng 2", "Casual"};
+        };
+    }
+
     private void seedDefaultChannel(String id, String gameId, String name, String slug, String type,
-                                    String ownerId, int position, Integer capacity) {
+                                    String ownerId, int position, Integer capacity, String defaultPlayMode) {
         Query channelQuery = Query.query(Criteria.where("id").is(id));
         Document existing = mongoTemplate.findOne(channelQuery, Document.class, "community_channels");
         if (existing != null) {
             if ("VOICE".equals(type)) {
                 Update metadata = new Update();
-                if (!existing.containsKey("rankRequirement")) metadata.set("rankRequirement", "All Ranks");
-                if (!existing.containsKey("playMode")) metadata.set("playMode", "Casual");
+                String currentName = existing.getString("name");
+                boolean wasLegacyDefaultName = "Squad Room 1".equals(currentName) || "Squad Room 2".equals(currentName);
+                if (Boolean.TRUE.equals(existing.getBoolean("isDefault")) && wasLegacyDefaultName) {
+                    metadata.set("name", name);
+                }
+                if (!existing.containsKey("rankRequirement") || "All Ranks".equals(existing.getString("rankRequirement"))) {
+                    metadata.set("rankRequirement", "Tất cả rank");
+                }
+                if (defaultPlayMode != null && (!existing.containsKey("playMode") || wasLegacyDefaultName)) {
+                    metadata.set("playMode", defaultPlayMode);
+                }
                 if (!metadata.getUpdateObject().isEmpty()) mongoTemplate.updateFirst(channelQuery, metadata, "community_channels");
             }
             if ("VOICE".equals(type) && (existing.getString("livekitRoomName") == null
@@ -260,8 +291,8 @@ public class DatabaseSeeder implements CommandLineRunner {
                 "ownerUsername", "admin",
                 "locked", false,
                 "isDefault", true,
-                "rankRequirement", "All Ranks",
-                "playMode", "Casual",
+                "rankRequirement", "Tất cả rank",
+                "playMode", defaultPlayMode != null ? defaultPlayMode : "Casual",
                 "position", position,
                 "createdAt", Instant.now()
         );

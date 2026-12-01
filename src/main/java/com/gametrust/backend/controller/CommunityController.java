@@ -2,6 +2,7 @@ package com.gametrust.backend.controller;
 
 import com.gametrust.backend.dto.common.ApiResponse;
 import com.gametrust.backend.dto.community.CommunityRequests.CreateRoomRequest;
+import com.gametrust.backend.dto.community.CommunityRequests.JoinRoomRequest;
 import com.gametrust.backend.dto.community.CommunityRequests.SendMessageRequest;
 import com.gametrust.backend.dto.community.CommunityRequests.UpdateMessageRequest;
 import com.gametrust.backend.dto.community.CommunityRequests.UpdateRoomRequest;
@@ -56,8 +57,9 @@ public class CommunityController {
     public ApiResponse<List<Map<String, Object>>> messages(
             @PathVariable String channelId,
             @RequestParam(required = false) String before,
-            @RequestParam(defaultValue = "50") int limit) {
-        return ApiResponse.success(service.getMessages(channelId, before, limit));
+            @RequestParam(defaultValue = "50") int limit,
+            @AuthenticationPrincipal UserPrincipal user) {
+        return ApiResponse.success(service.getMessages(channelId, before, limit, user));
     }
 
     @PostMapping("/channels/{channelId}/messages")
@@ -116,15 +118,19 @@ public class CommunityController {
     @PostMapping("/rooms/{roomId}/join")
     public ApiResponse<Map<String, Object>> joinRoom(
             @PathVariable String roomId,
+            @RequestBody(required = false) @Valid JoinRoomRequest request,
             @AuthenticationPrincipal UserPrincipal user) {
-        return ApiResponse.success("Joined voice room", service.joinVoiceRoom(roomId, user));
+        String password = request != null ? request.password() : null;
+        return ApiResponse.success("Joined voice room", service.joinVoiceRoom(roomId, password, user));
     }
 
     @PostMapping("/rooms/{roomId}/voice-token")
     public ApiResponse<VoiceJoinResponse> createVoiceToken(
             @PathVariable String roomId,
+            @RequestBody(required = false) @Valid JoinRoomRequest request,
             @AuthenticationPrincipal UserPrincipal user) {
-        return ApiResponse.success("Voice credentials created", liveKitVoiceService.createJoinToken(roomId, user));
+        String password = request != null ? request.password() : null;
+        return ApiResponse.success("Voice credentials created", liveKitVoiceService.createJoinToken(roomId, password, user));
     }
 
     @PostMapping("/rooms/{roomId}/leave")

@@ -16,12 +16,14 @@ import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,6 +31,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Service
 public class CommunityService {
@@ -45,9 +49,14 @@ public class CommunityService {
     private static final Set<String> ROOM_VISIBILITIES = Set.of(
             "Public", "Clan Only", "Rank Tryhard", "Private"
     );
+    private static final int MAX_CHAT_IMAGE_BYTES = 307_200;
+    private static final Pattern CHAT_IMAGE_DATA_URL = Pattern.compile(
+            "^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\\r\\n]+)$"
+    );
 
     private final MongoTemplate mongoTemplate;
     private final LiveKitRoomAdminService liveKitRoomAdminService;
+    private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
     public CommunityService(MongoTemplate mongoTemplate, LiveKitRoomAdminService liveKitRoomAdminService) {
         this.mongoTemplate = mongoTemplate;
@@ -196,7 +205,13 @@ public class CommunityService {
     }
 
     public List<Map<String, Object>> getMessages(String channelId, String before, int requestedLimit) {
+        return getMessages(channelId, before, requestedLimit, null);
+    }
+
+    public List<Map<String, Object>> getMessages(
+            String channelId, String before, int requestedLimit, UserPrincipal user) {
         Document channel = requireMessageableChannel(channelId);
+        requireMessageAccess(channel, user);
         Query query = Query.query(Criteria.where("channelId").is(channel.getString("id")));
         if (before != null && !before.isBlank()) {
             try {
@@ -214,6 +229,12 @@ public class CommunityService {
 
     public Map<String, Object> sendMessage(String channelId, SendMessageRequest request, UserPrincipal user) {
         Document channel = requireMessageableChannel(channelId);
+        requireMessageAccess(channel, user);
+        String content = request.content() == null ? "" : request.content().trim();
+        String imageUrl = sanitizeChatImageUrl(request.imageUrl());
+        if (content.isEmpty() && imageUrl == null) {
+            throw new BadRequestException("Vui lòng nhập nội dung hoặc chọn ảnh để gửi");
+        }
         Instant now = Instant.now();
         Document message = new Document()
                 .append("id", "msg_" + shortId())
@@ -221,11 +242,34 @@ public class CommunityService {
                 .append("channelId", channelId)
                 .append("authorId", user.getId())
                 .append("authorUsername", user.getUsername())
-                .append("content", request.content().trim())
+                .append("content", content)
+                .append("imageUrl", imageUrl)
                 .append("createdAt", now)
                 .append("editedAt", null);
         mongoTemplate.insert(message, MESSAGES);
         return publicDocument(message);
+    }
+
+    private String sanitizeChatImageUrl(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        Matcher matcher = CHAT_IMAGE_DATA_URL.matcher(trimmed);
+        if (!matcher.matches()) {
+            throw new BadRequestException("Định dạng ảnh không hợp lệ (chỉ hỗ trợ PNG, JPG, WEBP, GIF)");
+        }
+        String base64Part = matcher.group(2);
+        byte[] decoded;
+        try {
+            decoded = Base64.getMimeDecoder().decode(base64Part);
+        } catch (IllegalArgumentException ex) {
+            throw new BadRequestException("Dữ liệu ảnh base64 không hợp lệ");
+        }
+        if (decoded.length == 0 || decoded.length > MAX_CHAT_IMAGE_BYTES) {
+            throw new BadRequestException("Ảnh vượt quá giới hạn 300KB");
+        }
+        return trimmed;
     }
 
     public Map<String, Object> updateMessage(String messageId, UpdateMessageRequest request, UserPrincipal user) {
@@ -262,6 +306,8 @@ public class CommunityService {
             throw new BadRequestException("Unsupported room visibility");
         }
         long position = mongoTemplate.count(Query.query(Criteria.where("gameId").is(gameId)), CHANNELS) + 1;
+        String rawPassword = optionalTrimmed(request.password());
+        String passwordHash = rawPassword != null ? passwordEncoder.encode(rawPassword) : null;
         Document room = new Document()
                 .append("id", "room_" + shortId())
                 .append("gameId", gameId)
@@ -278,6 +324,8 @@ public class CommunityService {
                 .append("visibility", visibility)
                 .append("personalityTags", personalityTags)
                 .append("description", optionalTrimmed(request.description()))
+                .append("passwordHash", passwordHash)
+                .append("hasPassword", passwordHash != null)
                 .append("locked", false)
                 .append("isDefault", false)
                 .append("position", position)
@@ -357,14 +405,28 @@ public class CommunityService {
     }
 
     public synchronized Map<String, Object> joinVoiceRoom(String roomId, UserPrincipal user) {
+        return joinVoiceRoom(roomId, null, user);
+    }
+
+    public synchronized Map<String, Object> joinVoiceRoom(String roomId, String password, UserPrincipal user) {
         Document room = requireChannel(roomId, "VOICE");
         if (Boolean.TRUE.equals(room.getBoolean("locked")) && !canManage(room, user)) {
-            throw new BadRequestException("This voice room is locked");
+            throw new BadRequestException("Phòng này hiện đang bị khóa");
         }
         Query currentQuery = Query.query(Criteria.where("userId").is(user.getId()));
         Document current = mongoTemplate.findOne(currentQuery, Document.class, VOICE_MEMBERS);
         if (current != null && roomId.equals(current.getString("roomId"))) {
             return getRoom(roomId);
+        }
+        String passwordHash = room.getString("passwordHash");
+        if (passwordHash != null && !passwordHash.isBlank() && !canManage(room, user)) {
+            String provided = optionalTrimmed(password);
+            if (provided == null) {
+                throw new BadRequestException("Phòng này yêu cầu mật khẩu");
+            }
+            if (!passwordEncoder.matches(provided, passwordHash)) {
+                throw new BadRequestException("Mật khẩu phòng không chính xác");
+            }
         }
         int capacity = room.getInteger("capacity", 10);
         long online = mongoTemplate.count(Query.query(Criteria.where("roomId").is(roomId)), VOICE_MEMBERS);
@@ -480,6 +542,31 @@ public class CommunityService {
         return channel;
     }
 
+    private void requireMessageAccess(Document channel, UserPrincipal user) {
+        if (!"VOICE".equals(channel.getString("type"))) {
+            return;
+        }
+        boolean locked = Boolean.TRUE.equals(channel.getBoolean("locked"));
+        String passwordHash = channel.getString("passwordHash");
+        boolean hasPassword = passwordHash != null && !passwordHash.isBlank();
+        if (!locked && !hasPassword) {
+            return;
+        }
+        if (user == null) {
+            throw new AccessDeniedException("Bạn cần tham gia phòng Voice để xem hoặc gửi tin nhắn.");
+        }
+        if (canManage(channel, user)) {
+            return;
+        }
+        boolean isMember = mongoTemplate.exists(Query.query(new Criteria().andOperator(
+                Criteria.where("roomId").is(channel.getString("id")),
+                Criteria.where("userId").is(user.getId())
+        )), VOICE_MEMBERS);
+        if (!isMember) {
+            throw new AccessDeniedException("Bạn cần tham gia phòng Voice để xem hoặc gửi tin nhắn.");
+        }
+    }
+
     private String liveKitRoomName(Document room) {
         return LiveKitRoomNames.resolve(room);
     }
@@ -521,6 +608,10 @@ public class CommunityService {
     private Map<String, Object> publicDocument(Document document) {
         Map<String, Object> copy = new LinkedHashMap<>(document);
         copy.remove("_id");
+        Object rawHash = copy.remove("passwordHash");
+        if ("VOICE".equals(copy.get("type"))) {
+            copy.put("hasPassword", rawHash instanceof String s && !s.isBlank());
+        }
         return copy;
     }
 

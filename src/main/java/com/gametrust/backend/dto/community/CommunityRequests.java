@@ -13,16 +13,26 @@ public final class CommunityRequests {
     }
 
     public record SendMessageRequest(
-            @NotBlank(message = "Message content is required")
             @Size(max = 2000, message = "Message must not exceed 2000 characters")
-            String content
+            String content,
+            @Size(max = 420000, message = "Image payload is too large")
+            String imageUrl
     ) {
+        public SendMessageRequest(String content) {
+            this(content, null);
+        }
     }
 
     public record UpdateMessageRequest(
             @NotBlank(message = "Message content is required")
             @Size(max = 2000, message = "Message must not exceed 2000 characters")
             String content
+    ) {
+    }
+
+    public record JoinRoomRequest(
+            @Size(max = 64, message = "Room password must not exceed 64 characters")
+            String password
     ) {
     }
 
@@ -45,7 +55,9 @@ public final class CommunityRequests {
             List<@NotBlank(message = "Personality tag must not be blank")
                     @Size(max = 30, message = "Personality tag must not exceed 30 characters") String> personalityTags,
             @Size(max = 300, message = "Room description must not exceed 300 characters")
-            String description
+            String description,
+            @Size(max = 64, message = "Room password must not exceed 64 characters")
+            String password
     ) {
     }
 
