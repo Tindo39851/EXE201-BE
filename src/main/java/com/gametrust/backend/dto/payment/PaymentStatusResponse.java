@@ -1,5 +1,7 @@
 package com.gametrust.backend.dto.payment;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
+
 public class PaymentStatusResponse {
     private long orderCode;
     private String status;
@@ -44,6 +46,7 @@ public class PaymentStatusResponse {
         this.amountVnd = amountVnd;
     }
 
+    @JsonProperty("isPaid")
     public boolean isPaid() {
         return isPaid;
     }
