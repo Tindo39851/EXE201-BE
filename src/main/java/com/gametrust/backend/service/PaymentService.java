@@ -32,6 +32,8 @@ import vn.payos.model.v2.paymentRequests.PaymentLinkStatus;
 import vn.payos.model.v2.paymentRequests.Transaction;
 import vn.payos.model.webhooks.WebhookData;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Collections;
@@ -161,9 +163,33 @@ public class PaymentService {
             CreatePaymentLinkResponse checkoutData = payOS.paymentRequests().create(paymentData);
             response.setCheckoutUrl(checkoutData.getCheckoutUrl());
             response.setQrCode(checkoutData.getQrCode());
-            response.setQrImageUrl(checkoutData.getQrCode() != null
-                    ? "https://img.vietqr.io/image/970422-0838939851-compact2.png?amount=" + amountVnd + "&addInfo=" + description + "&accountName=DO%20TRONG%20TIN"
-                    : null);
+
+            String payosAccountNumber = checkoutData.getAccountNumber();
+            if (payosAccountNumber != null && !payosAccountNumber.isBlank()) {
+                response.setAccountNumber(payosAccountNumber);
+            }
+            String payosAccountName = checkoutData.getAccountName();
+            if (payosAccountName != null && !payosAccountName.isBlank()) {
+                response.setAccountName(payosAccountName);
+            }
+            String payosDescription = checkoutData.getDescription();
+            String effectiveDescription = (payosDescription != null && !payosDescription.isBlank())
+                    ? payosDescription
+                    : description;
+            response.setTransferNote(effectiveDescription);
+
+            if (checkoutData.getQrCode() != null && !checkoutData.getQrCode().isBlank()) {
+                String encodedQr = URLEncoder.encode(checkoutData.getQrCode(), StandardCharsets.UTF_8);
+                response.setQrImageUrl("https://api.qrserver.com/v1/create-qr-code/?size=300x300&margin=10&data=" + encodedQr);
+            } else {
+                String bin = (checkoutData.getBin() != null && !checkoutData.getBin().isBlank())
+                        ? checkoutData.getBin()
+                        : "970422";
+                response.setQrImageUrl("https://img.vietqr.io/image/" + bin + "-" + response.getAccountNumber()
+                        + "-compact2.png?amount=" + amountVnd
+                        + "&addInfo=" + URLEncoder.encode(effectiveDescription, StandardCharsets.UTF_8)
+                        + "&accountName=" + URLEncoder.encode(response.getAccountName(), StandardCharsets.UTF_8));
+            }
 
             WalletTransaction transaction = new WalletTransaction(
                     orderCode,
@@ -171,7 +197,7 @@ public class PaymentService {
                     username != null ? username : "Operative",
                     amountUsd,
                     (int) amountVnd,
-                    description
+                    effectiveDescription
             );
             transaction.setPaymentLinkId(checkoutData.getPaymentLinkId());
             transaction.setCheckoutUrl(checkoutData.getCheckoutUrl());
