@@ -9,6 +9,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
@@ -26,10 +27,15 @@ public class AuthController {
 
     private final AuthService authService;
     private final JwtService jwtService;
+    private final boolean directRegisterEnabled;
 
-    public AuthController(AuthService authService, JwtService jwtService) {
+    public AuthController(
+            AuthService authService,
+            JwtService jwtService,
+            @Value("${gametrust.auth.direct-register-enabled:false}") boolean directRegisterEnabled) {
         this.authService = authService;
         this.jwtService = jwtService;
+        this.directRegisterEnabled = directRegisterEnabled;
     }
 
     @PostMapping("/register")
@@ -46,8 +52,11 @@ public class AuthController {
     }
 
     @PostMapping("/direct-register")
-    @Operation(summary = "Direct register without OTP", description = "Registers gamer account directly with username, email and password")
+    @Operation(summary = "Direct register without OTP", description = "Registers gamer account directly when explicitly enabled")
     public ResponseEntity<ApiResponse<AuthResponse>> directRegister(@Valid @RequestBody RegisterRequest request) {
+        if (!directRegisterEnabled) {
+            throw new BadRequestException("Đăng ký trực tiếp đã bị tắt. Vui lòng đăng ký qua xác thực OTP.");
+        }
         AuthResponse response = authService.register(request);
         ResponseCookie accessCookie = jwtService.generateAccessTokenCookie(response.getAccessToken());
         ResponseCookie refreshCookie = jwtService.generateRefreshTokenCookie(response.getRefreshToken());

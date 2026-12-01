@@ -26,6 +26,7 @@ import org.springframework.web.client.RestClient;
 import java.time.Instant;
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -581,16 +582,48 @@ public class PlatformService {
         if (hasFilter(category)) {
             query.addCriteria(Criteria.where("tag").regex(Pattern.compile(Pattern.quote(category), Pattern.CASE_INSENSITIVE)));
         }
-        query.with(Sort.by(Sort.Direction.DESC, "createdAt"));
+        query.with(Sort.by(Sort.Direction.DESC, "createdAt")).limit(30);
         List<Map<String, Object>> posts = find(query, "social_posts");
+        if (posts.isEmpty()) {
+            return posts;
+        }
+
+        List<String> postIds = posts.stream()
+                .map(post -> String.valueOf(post.get("id")))
+                .toList();
+
+        Query likesQuery = Query.query(Criteria.where("postId").in(postIds));
+        likesQuery.fields().include("postId").include("_id");
+        List<Document> likeDocs = mongoTemplate.find(likesQuery, Document.class, "social_post_likes");
+        Map<String, Long> likeCounts = new HashMap<>();
+        Set<String> likeDocIds = new HashSet<>();
+        for (Document likeDoc : likeDocs) {
+            String pid = likeDoc.getString("postId");
+            if (pid != null) {
+                likeCounts.merge(pid, 1L, Long::sum);
+            }
+            Object idObj = likeDoc.get("_id");
+            if (idObj != null) {
+                likeDocIds.add(String.valueOf(idObj));
+            }
+        }
+
+        Query commentsQuery = Query.query(Criteria.where("postId").in(postIds));
+        commentsQuery.fields().include("postId");
+        List<Document> commentDocs = mongoTemplate.find(commentsQuery, Document.class, "social_post_comments");
+        Map<String, Long> commentCounts = new HashMap<>();
+        for (Document commentDoc : commentDocs) {
+            String pid = commentDoc.getString("postId");
+            if (pid != null) {
+                commentCounts.merge(pid, 1L, Long::sum);
+            }
+        }
+
         for (Map<String, Object> post : posts) {
             String postId = String.valueOf(post.get("id"));
-            long actualLikes = mongoTemplate.count(Query.query(Criteria.where("postId").is(postId)), "social_post_likes");
-            long actualComments = mongoTemplate.count(Query.query(Criteria.where("postId").is(postId)), "social_post_comments");
-            post.put("likes", actualLikes);
-            post.put("comments", actualComments);
-            post.put("liked", currentUserId != null && mongoTemplate.exists(
-                    Query.query(Criteria.where("_id").is(likeId(postId, currentUserId))), "social_post_likes"));
+            post.put("likes", likeCounts.getOrDefault(postId, 0L));
+            post.put("comments", commentCounts.getOrDefault(postId, 0L));
+            post.put("liked", currentUserId != null && likeDocIds.contains(likeId(postId, currentUserId)));
         }
         return posts;
     }

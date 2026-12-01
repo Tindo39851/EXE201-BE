@@ -4,6 +4,7 @@ import com.gametrust.backend.entity.Role;
 import com.gametrust.backend.entity.User;
 import com.gametrust.backend.repository.UserRepository;
 import org.bson.Document;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -30,11 +31,17 @@ public class DatabaseSeeder implements CommandLineRunner {
     private final MongoTemplate mongoTemplate;
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
+    private final String seedAdminPassword;
 
-    public DatabaseSeeder(MongoTemplate mongoTemplate, UserRepository userRepository, PasswordEncoder passwordEncoder) {
+    public DatabaseSeeder(
+            MongoTemplate mongoTemplate,
+            UserRepository userRepository,
+            PasswordEncoder passwordEncoder,
+            @Value("${gametrust.seed.admin-password:}") String seedAdminPassword) {
         this.mongoTemplate = mongoTemplate;
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
+        this.seedAdminPassword = seedAdminPassword;
     }
 
     @Override
@@ -49,8 +56,8 @@ public class DatabaseSeeder implements CommandLineRunner {
     }
 
     private void seedUsers() {
-        if (!userRepository.existsByUsername("admin")) {
-            User admin = new User("admin", "admin@gametrust.local", passwordEncoder.encode("Admin123!"), Role.ADMIN);
+        if (!userRepository.existsByUsername("admin") && seedAdminPassword != null && !seedAdminPassword.isBlank()) {
+            User admin = new User("admin", "admin@gametrust.local", passwordEncoder.encode(seedAdminPassword), Role.ADMIN);
             admin.setReputationScore(99);
             userRepository.save(admin);
         }

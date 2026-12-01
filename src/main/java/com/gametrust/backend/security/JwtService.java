@@ -5,6 +5,7 @@ import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.io.Decoders;
 import io.jsonwebtoken.security.Keys;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseCookie;
 import org.springframework.security.core.userdetails.UserDetails;
@@ -31,16 +32,27 @@ public class JwtService {
     private final boolean cookieSecure;
 
     public JwtService(
+            String secret,
+            String issuer,
+            long expiration,
+            long refreshExpiration,
+            boolean cookieSecure) {
+        this(secret, issuer, expiration, refreshExpiration, cookieSecure, "http://localhost:3000");
+    }
+
+    @Autowired
+    public JwtService(
             @Value("${jwt.secret}") String secret,
             @Value("${jwt.issuer:gametrust.gg}") String issuer,
             @Value("${jwt.expiration:900000}") long expiration,
             @Value("${jwt.refresh-expiration:604800000}") long refreshExpiration,
-            @Value("${jwt.cookie.secure:false}") boolean cookieSecure) {
+            @Value("${jwt.cookie.secure:false}") boolean cookieSecure,
+            @Value("${app.frontend.url:http://localhost:3000}") String frontendUrl) {
         this.secret = secret;
         this.issuer = issuer;
         this.expiration = expiration;
         this.refreshExpiration = refreshExpiration;
-        this.cookieSecure = cookieSecure;
+        this.cookieSecure = cookieSecure || (frontendUrl != null && frontendUrl.toLowerCase().startsWith("https://"));
     }
 
     private SecretKey getSigningKey() {

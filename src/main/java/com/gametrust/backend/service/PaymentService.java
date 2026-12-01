@@ -592,29 +592,39 @@ public class PaymentService {
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy tài khoản ví."));
     }
 
-    public synchronized UserResponse subscribePremium(String userId, String username) {
+    public UserResponse subscribePremium(String userId, String username) {
         if (userId == null || userId.isBlank() || "guest".equalsIgnoreCase(userId)) {
             throw new UnauthorizedException("Vui lòng đăng nhập để nâng cấp tài khoản Premium.");
         }
-        User user = userRepository.findById(userId)
+        User existing = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thông tin tài khoản: " + userId));
 
-        double currentBal = user.getWalletBalance();
         long costVnd = 49000L;
-        if (currentBal < costVnd) {
+        Instant now = Instant.now();
+        Instant expiresAt = (existing.getPremiumExpiresAt() != null && existing.getPremiumExpiresAt().isAfter(now))
+                ? existing.getPremiumExpiresAt().plus(30, ChronoUnit.DAYS)
+                : now.plus(30, ChronoUnit.DAYS);
+
+        Query atomicQuery = new Query(new Criteria().andOperator(
+                Criteria.where("id").is(userId),
+                Criteria.where("walletBalance").gte((double) costVnd)
+        ));
+        Update atomicUpdate = new Update()
+                .inc("walletBalance", -(double) costVnd)
+                .set("isPremium", true)
+                .set("premiumTier", "PREMIUM")
+                .set("premiumExpiresAt", expiresAt)
+                .set("updatedAt", now);
+
+        User user = mongoTemplate.findAndModify(
+                atomicQuery,
+                atomicUpdate,
+                FindAndModifyOptions.options().returnNew(true),
+                User.class
+        );
+        if (user == null) {
             throw new BadRequestException("Số dư ví không đủ 49.000 VNĐ. Vui lòng nạp thêm PayOS để kích hoạt gói Premium!");
         }
-
-        user.setWalletBalance(currentBal - costVnd);
-        user.setPremium(true);
-        user.setPremiumTier("PREMIUM");
-        Instant now = Instant.now();
-        Instant expiresAt = (user.getPremiumExpiresAt() != null && user.getPremiumExpiresAt().isAfter(now))
-                ? user.getPremiumExpiresAt().plus(30, ChronoUnit.DAYS)
-                : now.plus(30, ChronoUnit.DAYS);
-        user.setPremiumExpiresAt(expiresAt);
-        user.touch();
-        userRepository.save(user);
 
         long orderCode = Long.parseLong(String.valueOf(System.currentTimeMillis()).substring(5));
         WalletTransaction tx = new WalletTransaction(

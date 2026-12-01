@@ -15,6 +15,9 @@ import java.util.concurrent.TimeUnit;
 /** Broadcasts lightweight invalidation events to browsers viewing the public social feed. */
 @Component
 public class SocialFeedEventService {
+    private static final int MAX_CLIENTS = 200;
+    private static final long EMITTER_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(10);
+
     private final Map<String, SseEmitter> clients = new ConcurrentHashMap<>();
     private final ScheduledExecutorService heartbeat = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task, "social-feed-sse-heartbeat");
@@ -27,8 +30,17 @@ public class SocialFeedEventService {
     }
 
     public SseEmitter subscribe() {
+        if (clients.size() >= MAX_CLIENTS) {
+            String evictedKey = clients.keySet().stream().findFirst().orElse(null);
+            if (evictedKey != null) {
+                SseEmitter evicted = clients.remove(evictedKey);
+                if (evicted != null) {
+                    evicted.complete();
+                }
+            }
+        }
         String clientId = UUID.randomUUID().toString();
-        SseEmitter emitter = new SseEmitter(0L);
+        SseEmitter emitter = new SseEmitter(EMITTER_TIMEOUT_MS);
         clients.put(clientId, emitter);
         emitter.onCompletion(() -> clients.remove(clientId));
         emitter.onTimeout(() -> clients.remove(clientId));
