@@ -583,14 +583,32 @@ public class PlatformService {
             query.addCriteria(Criteria.where("tag").regex(Pattern.compile(Pattern.quote(category), Pattern.CASE_INSENSITIVE)));
         }
         query.with(Sort.by(Sort.Direction.DESC, "createdAt")).limit(30);
-        List<Map<String, Object>> posts = find(query, "social_posts");
-        if (posts.isEmpty()) {
-            return posts;
+        List<Document> rawPosts = mongoTemplate.find(query, Document.class, "social_posts");
+        if (rawPosts.isEmpty()) {
+            return List.of();
         }
 
-        List<String> postIds = posts.stream()
-                .map(post -> String.valueOf(post.get("id")))
-                .toList();
+        Instant now = Instant.now();
+        List<Map<String, Object>> posts = new ArrayList<>(rawPosts.size());
+        List<String> postIds = new ArrayList<>(rawPosts.size());
+        for (Document doc : rawPosts) {
+            Instant createdAt = extractInstant(doc.get("createdAt"));
+            Map<String, Object> post = publicDocument(doc);
+            String postId = String.valueOf(post.get("id"));
+            postIds.add(postId);
+
+            if (createdAt != null) {
+                post.put("createdAt", createdAt.toString());
+                post.put("time", formatRelativeTime(createdAt, now, String.valueOf(post.getOrDefault("time", ""))));
+            }
+            if ("NOW".equalsIgnoreCase(String.valueOf(post.get("timezone")))) {
+                post.put("timezone", "");
+            }
+            if ("Active".equalsIgnoreCase(String.valueOf(post.get("game")))) {
+                post.put("game", "");
+            }
+            posts.add(post);
+        }
 
         Query likesQuery = Query.query(Criteria.where("postId").in(postIds));
         likesQuery.fields().include("postId").include("_id");
@@ -630,28 +648,97 @@ public class PlatformService {
 
     public Map<String, Object> createPost(CreatePostRequest request, String username, String userId) {
         String id = "post_" + UUID.randomUUID().toString().substring(0, 8);
+        String normalizedTag = normalizeSocialTag(request.tag());
+        String normalizedGame = request.game() == null ? "" : request.game().trim();
+        Instant now = Instant.now();
         Map<String, Object> post = doc(
                 "id", id,
                 "authorId", userId,
                 "username", username,
                 "initial", username.substring(0, 1).toUpperCase(),
                 "avatarColor", "bg-gt-cyan text-black border-gt-cyan",
-                "timezone", "NOW",
-                "tag", request.tag() == null || request.tag().isBlank() ? "LFG" : request.tag().toUpperCase(),
-                "tagColor", "text-gt-cyan border-gt-cyan/50 bg-gt-cyan/10",
-                "game", request.game() == null || request.game().isBlank() ? "Active" : request.game(),
-                "time", "Just now",
+                "timezone", "",
+                "tag", normalizedTag,
+                "tagColor", socialTagColor(normalizedTag),
+                "game", normalizedGame,
+                "time", "Vừa xong",
                 "content", request.content().trim(),
                 "likes", 0,
                 "liked", false,
                 "comments", 0,
                 "bottomGradient", "from-gt-cyan to-gt-magenta",
-                "createdAt", Instant.now()
+                "createdAt", now
         );
         mongoTemplate.insert(post, "social_posts");
-        post.remove("createdAt");
+        post.remove("_id");
+        post.put("createdAt", now.toString());
         socialFeedEvents.publish("POST_CREATED", id);
         return post;
+    }
+
+    static String normalizeSocialTag(String rawTag) {
+        if (rawTag == null || rawTag.isBlank()) {
+            return "LFG";
+        }
+        String upper = rawTag.trim().toUpperCase();
+        return switch (upper) {
+            case "LFG", "TOURNAMENT", "RECRUIT", "ACHIEVEMENT" -> upper;
+            default -> "LFG";
+        };
+    }
+
+    static String socialTagColor(String tag) {
+        return switch (tag) {
+            case "TOURNAMENT" -> "text-gt-yellow border-gt-yellow/50 bg-gt-yellow/10";
+            case "RECRUIT" -> "text-gt-magenta border-gt-magenta/50 bg-gt-magenta/10";
+            case "ACHIEVEMENT" -> "text-gt-green border-gt-green/50 bg-gt-green/10";
+            default -> "text-gt-cyan border-gt-cyan/50 bg-gt-cyan/10";
+        };
+    }
+
+    public static Instant extractInstant(Object raw) {
+        if (raw instanceof Instant instant) {
+            return instant;
+        }
+        if (raw instanceof java.util.Date date) {
+            return date.toInstant();
+        }
+        if (raw instanceof String str && !str.isBlank()) {
+            try {
+                return Instant.parse(str.trim());
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    public static String formatRelativeTime(Instant createdAt, Instant now, String fallback) {
+        if (createdAt == null || now == null) {
+            return fallback != null && !fallback.isBlank() ? fallback : "";
+        }
+        long seconds = java.time.Duration.between(createdAt, now).getSeconds();
+        if (seconds < 60) {
+            return "Vừa xong";
+        }
+        long minutes = seconds / 60;
+        if (minutes < 60) {
+            return minutes + " phút trước";
+        }
+        long hours = minutes / 60;
+        if (hours < 24) {
+            return hours + " giờ trước";
+        }
+        long days = hours / 24;
+        if (days < 30) {
+            return days + " ngày trước";
+        }
+        long months = days / 30;
+        if (months < 12) {
+            return months + " tháng trước";
+        }
+        long years = days / 365;
+        return years + " năm trước";
     }
 
     public Map<String, Object> setPostLike(String postId, String userId, boolean liked) {
@@ -682,21 +769,37 @@ public class PlatformService {
         findOne("social_posts", "id", postId, "Post not found");
         Query query = Query.query(Criteria.where("postId").is(postId))
                 .with(Sort.by(Sort.Direction.ASC, "createdAt")).limit(100);
-        return find(query, "social_post_comments");
+        List<Document> rawComments = mongoTemplate.find(query, Document.class, "social_post_comments");
+        Instant now = Instant.now();
+        List<Map<String, Object>> result = new ArrayList<>(rawComments.size());
+        for (Document doc : rawComments) {
+            Instant createdAt = extractInstant(doc.get("createdAt"));
+            Map<String, Object> item = publicDocument(doc);
+            if (createdAt != null) {
+                item.put("createdAt", createdAt.toString());
+                item.put("time", formatRelativeTime(createdAt, now, ""));
+            }
+            result.add(item);
+        }
+        return result;
     }
 
     public Map<String, Object> createPostComment(String postId, String content, String username, String userId) {
         findOne("social_posts", "id", postId, "Post not found");
+        Instant now = Instant.now();
         Document comment = new Document()
                 .append("id", "comment_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12))
                 .append("postId", postId)
                 .append("authorId", userId)
                 .append("username", username)
                 .append("content", content.trim())
-                .append("createdAt", Instant.now());
+                .append("createdAt", now);
         mongoTemplate.insert(comment, "social_post_comments");
         socialFeedEvents.publish("COMMENT_CREATED", postId);
-        return publicDocument(comment);
+        Map<String, Object> result = publicDocument(comment);
+        result.put("createdAt", now.toString());
+        result.put("time", formatRelativeTime(now, now, "Vừa xong"));
+        return result;
     }
 
     public void deletePost(String postId, String username, String userId, boolean moderator) {

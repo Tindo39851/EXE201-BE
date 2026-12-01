@@ -1,0 +1,200 @@
+package com.gametrust.backend.service;
+
+import com.gametrust.backend.config.OpenAiProperties;
+import com.gametrust.backend.dto.platform.PlatformRequests.CreatePostRequest;
+import org.bson.Document;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.web.client.RestClient;
+
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Date;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class PlatformServiceSocialTest {
+
+    @Mock
+    private MongoTemplate mongoTemplate;
+
+    @Mock
+    private SocialFeedEventService socialFeedEvents;
+
+    private PlatformService platformService;
+
+    @BeforeEach
+    void setUp() {
+        OpenAiProperties props = new OpenAiProperties();
+        props.setBaseUrl("https://api.openai.com/v1");
+        platformService = new PlatformService(mongoTemplate, props, RestClient.builder(), socialFeedEvents);
+    }
+
+    @Test
+    void formatRelativeTime_CoversAllIntervals() {
+        Instant now = Instant.parse("2026-12-01T10:00:00Z");
+
+        assertEquals("Vừa xong", PlatformService.formatRelativeTime(now.minusSeconds(20), now, "fallback"));
+        assertEquals("5 phút trước", PlatformService.formatRelativeTime(now.minus(5, ChronoUnit.MINUTES), now, "fallback"));
+        assertEquals("3 giờ trước", PlatformService.formatRelativeTime(now.minus(3, ChronoUnit.HOURS), now, "fallback"));
+        assertEquals("12 ngày trước", PlatformService.formatRelativeTime(now.minus(12, ChronoUnit.DAYS), now, "fallback"));
+        assertEquals("1 tháng trước", PlatformService.formatRelativeTime(now.minus(35, ChronoUnit.DAYS), now, "fallback"));
+        assertEquals("1 năm trước", PlatformService.formatRelativeTime(now.minus(400, ChronoUnit.DAYS), now, "fallback"));
+        assertEquals("fallback", PlatformService.formatRelativeTime(null, now, "fallback"));
+    }
+
+    @Test
+    void getPosts_RecomputesTimeAndCleansLegacyNowAndActive() {
+        Instant oldCreatedAt = Instant.now().minus(35, ChronoUnit.DAYS);
+        Document oldPost = new Document()
+                .append("id", "post_old1")
+                .append("authorId", "u1")
+                .append("username", "toanbui")
+                .append("timezone", "NOW")
+                .append("game", "Active")
+                .append("tag", "LFG")
+                .append("time", "Just now")
+                .append("content", "test old post")
+                .append("createdAt", Date.from(oldCreatedAt));
+
+        Document likeDoc = new Document("_id", "post_old1:u2").append("postId", "post_old1");
+        Document commentDoc = new Document("postId", "post_old1");
+
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("social_posts")))
+                .thenReturn(List.of(oldPost));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("social_post_likes")))
+                .thenReturn(List.of(likeDoc));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("social_post_comments")))
+                .thenReturn(List.of(commentDoc));
+
+        List<Map<String, Object>> posts = platformService.getPosts("ALL", "u2");
+
+        assertEquals(1, posts.size());
+        Map<String, Object> post = posts.get(0);
+        assertEquals("1 tháng trước", post.get("time"));
+        assertEquals("", post.get("timezone"));
+        assertEquals("", post.get("game"));
+        assertEquals(oldCreatedAt.truncatedTo(ChronoUnit.MILLIS).toString(), post.get("createdAt"));
+        assertEquals(1L, post.get("likes"));
+        assertEquals(1L, post.get("comments"));
+        assertEquals(true, post.get("liked"));
+    }
+
+    @Test
+    void createPost_RemovesInternalMongoIdAndPreservesBusinessFields() {
+        CreatePostRequest req = new CreatePostRequest("Tìm team đánh giải", "tournament", "Valorant");
+        when(mongoTemplate.insert(any(Map.class), eq("social_posts"))).thenAnswer(invocation -> {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> inserted = invocation.getArgument(0);
+            inserted.put("_id", "mongo_internal_object_id");
+            return inserted;
+        });
+
+        Map<String, Object> created = platformService.createPost(req, "tin", "u1");
+
+        assertFalse(created.containsKey("_id"), "Response must not expose internal MongoDB _id");
+        assertNotNull(created.get("id"));
+        assertTrue(String.valueOf(created.get("id")).startsWith("post_"));
+        assertEquals("u1", created.get("authorId"));
+        assertEquals("tin", created.get("username"));
+        assertEquals("TOURNAMENT", created.get("tag"));
+        assertEquals("Valorant", created.get("game"));
+        assertEquals("", created.get("timezone"));
+        assertEquals("Vừa xong", created.get("time"));
+        assertNotNull(created.get("createdAt"));
+        verify(mongoTemplate).insert(any(Map.class), eq("social_posts"));
+        verify(socialFeedEvents).publish(eq("POST_CREATED"), anyString());
+    }
+
+    @Test
+    void createPost_NoGameUsesEmptyGameAndChosenTag() {
+        CreatePostRequest req = new CreatePostRequest("Tìm team đánh giải", "tournament", "   ");
+
+        Map<String, Object> created = platformService.createPost(req, "tin", "u1");
+
+        assertFalse(created.containsKey("_id"));
+        assertEquals("TOURNAMENT", created.get("tag"));
+        assertEquals("", created.get("game"));
+        assertEquals("", created.get("timezone"));
+        assertEquals("Vừa xong", created.get("time"));
+        assertNotNull(created.get("createdAt"));
+        verify(mongoTemplate).insert(any(Map.class), eq("social_posts"));
+        verify(socialFeedEvents).publish(eq("POST_CREATED"), anyString());
+    }
+
+    @Test
+    void deletePost_AdminCanDeleteOtherUsersPost() {
+        Document existing = new Document("id", "post_spam").append("authorId", "other_user").append("username", "spammer");
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("social_posts"))).thenReturn(existing);
+
+        platformService.deletePost("post_spam", "admin", "admin_id", true);
+
+        verify(mongoTemplate).remove(any(Query.class), eq("social_post_likes"));
+        verify(mongoTemplate).remove(any(Query.class), eq("social_post_comments"));
+        verify(mongoTemplate).remove(any(Query.class), eq("social_posts"));
+        verify(socialFeedEvents).publish("POST_DELETED", "post_spam");
+    }
+
+    @Test
+    void deletePost_NonOwnerNonModeratorThrowsAccessDenied() {
+        Document existing = new Document("id", "post_other").append("authorId", "owner_id").append("username", "owner");
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("social_posts"))).thenReturn(existing);
+
+        assertThrows(AccessDeniedException.class,
+                () -> platformService.deletePost("post_other", "random", "random_id", false));
+        verify(mongoTemplate, never()).remove(any(Query.class), eq("social_posts"));
+    }
+
+    @Test
+    void getPostComments_IncludesServerComputedTimeAndPreservesCreatedAt() {
+        Instant commentTime = Instant.now().minus(3, ChronoUnit.HOURS);
+        Document post = new Document("id", "post_1");
+        Document comment = new Document("id", "comment_1")
+                .append("postId", "post_1")
+                .append("username", "tin")
+                .append("content", "ok")
+                .append("createdAt", Date.from(commentTime));
+
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("social_posts"))).thenReturn(post);
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("social_post_comments")))
+                .thenReturn(List.of(comment));
+
+        List<Map<String, Object>> comments = platformService.getPostComments("post_1");
+
+        assertEquals(1, comments.size());
+        assertEquals(commentTime.truncatedTo(ChronoUnit.MILLIS).toString(), comments.get(0).get("createdAt"));
+        assertEquals("3 giờ trước", comments.get(0).get("time"));
+        assertFalse(comments.get(0).containsKey("_id"));
+    }
+
+    @Test
+    void createPostComment_IncludesTimeWithoutPersistingRelativeTimeToMongo() {
+        Document post = new Document("id", "post_1");
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("social_posts"))).thenReturn(post);
+
+        org.mockito.ArgumentCaptor<Document> captor = org.mockito.ArgumentCaptor.forClass(Document.class);
+        Map<String, Object> created = platformService.createPostComment("post_1", "GGWP!", "tin", "u1");
+
+        verify(mongoTemplate).insert(captor.capture(), eq("social_post_comments"));
+        Document persisted = captor.getValue();
+        assertFalse(persisted.containsKey("time"), "Relative display time must not be persisted in MongoDB");
+        assertNotNull(persisted.get("createdAt"));
+
+        assertEquals("Vừa xong", created.get("time"));
+        assertNotNull(created.get("createdAt"));
+        assertFalse(created.containsKey("_id"));
+        verify(socialFeedEvents).publish("COMMENT_CREATED", "post_1");
+    }
+}
