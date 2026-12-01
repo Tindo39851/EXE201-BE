@@ -88,6 +88,20 @@ public class AuthController {
                 .body(ApiResponse.success("Đăng ký tài khoản thành công!", response));
     }
 
+    @PostMapping("/forgot-password")
+    @Operation(summary = "Send OTP code for password reset", description = "Validates email and sends a 6-digit password reset OTP code")
+    public ResponseEntity<ApiResponse<Void>> forgotPassword(@Valid @RequestBody ForgotPasswordRequest request) {
+        authService.sendPasswordResetOtp(request);
+        return ResponseEntity.ok(ApiResponse.success("Mã xác thực đặt lại mật khẩu đã được gửi đến email của bạn", null));
+    }
+
+    @PostMapping("/reset-password")
+    @Operation(summary = "Reset password using OTP", description = "Verifies 6-digit reset OTP, updates password and revokes existing refresh tokens")
+    public ResponseEntity<ApiResponse<Void>> resetPassword(@Valid @RequestBody ResetPasswordRequest request) {
+        authService.resetPassword(request);
+        return ResponseEntity.ok(ApiResponse.success("Đặt lại mật khẩu thành công! Vui lòng đăng nhập bằng mật khẩu mới.", null));
+    }
+
     @PostMapping("/login")
     @Operation(summary = "Log in with credentials", description = "Authenticates by email/username & password, returning access and refresh JWTs and setting HttpOnly cookies")
     public ResponseEntity<ApiResponse<AuthResponse>> login(@Valid @RequestBody LoginRequest request) {

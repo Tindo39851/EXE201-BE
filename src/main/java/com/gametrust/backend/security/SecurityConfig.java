@@ -74,6 +74,8 @@ public class SecurityConfig {
                                 "/api/auth/direct-register",
                                 "/api/auth/send-registration-otp",
                                 "/api/auth/verify-registration-otp",
+                                "/api/auth/forgot-password",
+                                "/api/auth/reset-password",
                                 "/api/auth/login",
                                 "/api/auth/refresh-token",
                                 "/api/auth/refresh",

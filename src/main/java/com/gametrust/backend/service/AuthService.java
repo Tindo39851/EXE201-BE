@@ -19,4 +19,8 @@ public interface AuthService {
     void sendRegistrationOtp(SendOtpRequest request);
 
     AuthResponse verifyAndRegister(VerifyOtpRegisterRequest request);
+
+    void sendPasswordResetOtp(ForgotPasswordRequest request);
+
+    void resetPassword(ResetPasswordRequest request);
 }

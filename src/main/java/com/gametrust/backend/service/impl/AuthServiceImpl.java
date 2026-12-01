@@ -275,4 +275,83 @@ public class AuthServiceImpl implements AuthService {
         User savedUser = userRepository.save(user);
         return generateAuthResponse(savedUser);
     }
+
+    private static final String PASSWORD_RESET_KEY_PREFIX = "reset:";
+
+    @Override
+    public void sendPasswordResetOtp(ForgotPasswordRequest request) {
+        String cleanEmail = request.getEmail().trim().toLowerCase();
+        User user = userRepository.findByEmail(cleanEmail)
+                .orElseThrow(() -> new BadRequestException("Không tìm thấy tài khoản nào đăng ký với email này."));
+
+        if (!user.isActive()) {
+            throw new BadRequestException("Tài khoản này đã bị vô hiệu hóa. Vui lòng liên hệ quản trị viên.");
+        }
+
+        String resetKey = PASSWORD_RESET_KEY_PREFIX + cleanEmail;
+        java.util.Optional<EmailVerification> existingVerification = emailVerificationRepository
+                .findTopByEmailOrderByCreatedAtDesc(resetKey);
+        if (existingVerification.isPresent()) {
+            EmailVerification prev = existingVerification.get();
+            if (prev.getLastSentAt() != null && Instant.now().isBefore(prev.getLastSentAt().plusSeconds(60))) {
+                long waitSeconds = 60 - java.time.Duration.between(prev.getLastSentAt(), Instant.now()).toSeconds();
+                throw new BadRequestException("Vui lòng đợi " + Math.max(1, waitSeconds) + " giây trước khi yêu cầu mã OTP mới.");
+            }
+        }
+
+        String otp = String.format("%06d", OTP_RANDOM.nextInt(1_000_000));
+        Instant expiresAt = Instant.now().plusSeconds(300); // 5 phút
+
+        emailVerificationRepository.deleteByEmail(resetKey);
+        emailVerificationRepository.save(new EmailVerification(resetKey, otp, expiresAt));
+
+        try {
+            emailService.sendPasswordResetOtpEmail(cleanEmail, user.getUsername(), otp);
+        } catch (RuntimeException exception) {
+            emailVerificationRepository.deleteByEmail(resetKey);
+            throw exception;
+        }
+    }
+
+    @Override
+    public void resetPassword(ResetPasswordRequest request) {
+        String cleanEmail = request.getEmail().trim().toLowerCase();
+        String resetKey = PASSWORD_RESET_KEY_PREFIX + cleanEmail;
+
+        EmailVerification verification = emailVerificationRepository
+                .findTopByEmailOrderByCreatedAtDesc(resetKey)
+                .orElseThrow(() -> new BadRequestException("Mã OTP đặt lại mật khẩu không tồn tại hoặc đã hết hạn. Vui lòng yêu cầu mã mới."));
+
+        if (verification.getExpiresAt().isBefore(Instant.now())) {
+            emailVerificationRepository.deleteByEmail(resetKey);
+            throw new BadRequestException("Mã OTP đã hết hạn (chỉ có hiệu lực trong 5 phút). Vui lòng gửi lại mã mới.");
+        }
+
+        if (!verification.getOtp().equals(request.getOtp().trim())) {
+            int attempts = verification.getFailedAttempts() + 1;
+            verification.setFailedAttempts(attempts);
+            if (attempts >= 5) {
+                emailVerificationRepository.deleteByEmail(resetKey);
+                throw new BadRequestException("Bạn đã nhập sai mã OTP quá 5 lần. Mã OTP đã bị hủy vì lý do bảo mật. Vui lòng yêu cầu mã mới.");
+            }
+            emailVerificationRepository.save(verification);
+            throw new BadRequestException("Mã OTP không chính xác. Bạn còn " + (5 - attempts) + " lần thử.");
+        }
+
+        User user = userRepository.findByEmail(cleanEmail)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy tài khoản với email này."));
+
+        if (!user.isActive()) {
+            throw new BadRequestException("Tài khoản này đã bị vô hiệu hóa. Vui lòng liên hệ quản trị viên.");
+        }
+
+        emailVerificationRepository.deleteByEmail(resetKey);
+
+        user.setPassword(passwordEncoder.encode(request.getNewPassword()));
+        user.touch();
+        userRepository.save(user);
+
+        // Thu hồi toàn bộ refresh token cũ để đảm bảo an toàn sau khi đổi mật khẩu
+        refreshTokenRepository.deleteAllByUserId(user.getId());
+    }
 }

@@ -1,9 +1,12 @@
 package com.gametrust.backend.service;
 
 import com.gametrust.backend.dto.auth.AuthResponse;
+import com.gametrust.backend.dto.auth.ForgotPasswordRequest;
 import com.gametrust.backend.dto.auth.LoginRequest;
 import com.gametrust.backend.dto.auth.RegisterRequest;
+import com.gametrust.backend.dto.auth.ResetPasswordRequest;
 import com.gametrust.backend.dto.auth.SendOtpRequest;
+import com.gametrust.backend.entity.EmailVerification;
 import com.gametrust.backend.entity.Role;
 import com.gametrust.backend.entity.User;
 import com.gametrust.backend.exception.BadRequestException;
@@ -133,5 +136,73 @@ class AuthServiceTest {
 
         verify(emailVerificationRepository).save(any());
         verify(emailVerificationRepository, times(2)).deleteByEmail("new@gametrust.gg");
+    }
+
+    @Test
+    void sendPasswordResetOtp_Success() {
+        ForgotPasswordRequest request = new ForgotPasswordRequest("gamer@gametrust.gg");
+        when(userRepository.findByEmail("gamer@gametrust.gg")).thenReturn(Optional.of(sampleUser));
+        when(emailVerificationRepository.findTopByEmailOrderByCreatedAtDesc("reset:gamer@gametrust.gg"))
+                .thenReturn(Optional.empty());
+
+        authService.sendPasswordResetOtp(request);
+
+        verify(emailVerificationRepository).deleteByEmail("reset:gamer@gametrust.gg");
+        verify(emailVerificationRepository).save(any(EmailVerification.class));
+        verify(emailService).sendPasswordResetOtpEmail(eq("gamer@gametrust.gg"), eq("pro_gamer"), anyString());
+    }
+
+    @Test
+    void sendPasswordResetOtp_EmailFailure_RollsBackSavedOtp() {
+        ForgotPasswordRequest request = new ForgotPasswordRequest("gamer@gametrust.gg");
+        when(userRepository.findByEmail("gamer@gametrust.gg")).thenReturn(Optional.of(sampleUser));
+        when(emailVerificationRepository.findTopByEmailOrderByCreatedAtDesc("reset:gamer@gametrust.gg"))
+                .thenReturn(Optional.empty());
+        doThrow(new BadRequestException("SMTP unavailable"))
+                .when(emailService).sendPasswordResetOtpEmail(eq("gamer@gametrust.gg"), eq("pro_gamer"), anyString());
+
+        assertThrows(BadRequestException.class, () -> authService.sendPasswordResetOtp(request));
+
+        verify(emailVerificationRepository).save(any(EmailVerification.class));
+        verify(emailVerificationRepository, times(2)).deleteByEmail("reset:gamer@gametrust.gg");
+    }
+
+    @Test
+    void resetPassword_Success_UpdatesPasswordAndRevokesRefreshTokens() {
+        ResetPasswordRequest request = new ResetPasswordRequest("gamer@gametrust.gg", "123456", "newSecret123");
+        EmailVerification verification = new EmailVerification(
+                "reset:gamer@gametrust.gg",
+                "123456",
+                java.time.Instant.now().plusSeconds(300)
+        );
+        when(emailVerificationRepository.findTopByEmailOrderByCreatedAtDesc("reset:gamer@gametrust.gg"))
+                .thenReturn(Optional.of(verification));
+        when(userRepository.findByEmail("gamer@gametrust.gg")).thenReturn(Optional.of(sampleUser));
+        when(passwordEncoder.encode("newSecret123")).thenReturn("encoded_new_password");
+
+        authService.resetPassword(request);
+
+        assertEquals("encoded_new_password", sampleUser.getPassword());
+        verify(emailVerificationRepository).deleteByEmail("reset:gamer@gametrust.gg");
+        verify(userRepository).save(sampleUser);
+        verify(refreshTokenRepository).deleteAllByUserId(sampleUser.getId());
+    }
+
+    @Test
+    void resetPassword_WrongOtp_IncrementsAttemptsAndThrows() {
+        ResetPasswordRequest request = new ResetPasswordRequest("gamer@gametrust.gg", "999999", "newSecret123");
+        EmailVerification verification = new EmailVerification(
+                "reset:gamer@gametrust.gg",
+                "123456",
+                java.time.Instant.now().plusSeconds(300)
+        );
+        when(emailVerificationRepository.findTopByEmailOrderByCreatedAtDesc("reset:gamer@gametrust.gg"))
+                .thenReturn(Optional.of(verification));
+
+        assertThrows(BadRequestException.class, () -> authService.resetPassword(request));
+
+        assertEquals(1, verification.getFailedAttempts());
+        verify(emailVerificationRepository).save(verification);
+        verify(userRepository, never()).save(any(User.class));
     }
 }
