@@ -370,7 +370,11 @@ public class CommunityService {
         if (online >= capacity) {
             throw new BadRequestException("This voice room is full");
         }
+        String previousRoomId = current != null ? current.getString("roomId") : null;
         mongoTemplate.remove(currentQuery, VOICE_MEMBERS);
+        if (previousRoomId != null && !previousRoomId.equals(roomId)) {
+            cleanupEmptyCustomVoiceRoom(previousRoomId);
+        }
         Document member = new Document()
                 .append("id", "presence_" + shortId())
                 .append("roomId", roomId)
@@ -391,13 +395,14 @@ public class CommunityService {
         return getRoom(roomId);
     }
 
-    public void leaveVoiceRoom(String roomId, UserPrincipal user) {
+    public synchronized void leaveVoiceRoom(String roomId, UserPrincipal user) {
         requireChannel(roomId, "VOICE");
         Query query = new Query(new Criteria().andOperator(
                 Criteria.where("roomId").is(roomId),
                 Criteria.where("userId").is(user.getId())
         ));
         mongoTemplate.remove(query, VOICE_MEMBERS);
+        cleanupEmptyCustomVoiceRoom(roomId);
     }
 
     public Map<String, Object> updateVoiceMember(
@@ -446,6 +451,22 @@ public class CommunityService {
         liveKitRoomAdminService.removeParticipant(liveKitRoomName(room), memberUserId);
         mongoTemplate.remove(query, VOICE_MEMBERS);
         mongoTemplate.remove(query, VOICE_MODERATION);
+        cleanupEmptyCustomVoiceRoom(roomId);
+    }
+
+    private void cleanupEmptyCustomVoiceRoom(String roomId) {
+        if (roomId == null || roomId.isBlank()) {
+            return;
+        }
+        Document room = mongoTemplate.findOne(Query.query(Criteria.where("id").is(roomId)), Document.class, CHANNELS);
+        if (room == null || !"VOICE".equals(room.getString("type")) || Boolean.TRUE.equals(room.getBoolean("isDefault"))) {
+            return;
+        }
+        long remaining = mongoTemplate.count(Query.query(Criteria.where("roomId").is(roomId)), VOICE_MEMBERS);
+        if (remaining == 0) {
+            mongoTemplate.remove(Query.query(Criteria.where("roomId").is(roomId)), VOICE_MODERATION);
+            mongoTemplate.remove(Query.query(Criteria.where("id").is(roomId)), CHANNELS);
+        }
     }
 
     private String liveKitRoomName(Document room) {
