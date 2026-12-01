@@ -196,7 +196,7 @@ public class CommunityService {
     }
 
     public List<Map<String, Object>> getMessages(String channelId, String before, int requestedLimit) {
-        Document channel = requireChannel(channelId, "TEXT");
+        Document channel = requireMessageableChannel(channelId);
         Query query = Query.query(Criteria.where("channelId").is(channel.getString("id")));
         if (before != null && !before.isBlank()) {
             try {
@@ -213,7 +213,7 @@ public class CommunityService {
     }
 
     public Map<String, Object> sendMessage(String channelId, SendMessageRequest request, UserPrincipal user) {
-        Document channel = requireChannel(channelId, "TEXT");
+        Document channel = requireMessageableChannel(channelId);
         Instant now = Instant.now();
         Document message = new Document()
                 .append("id", "msg_" + shortId())
@@ -342,6 +342,7 @@ public class CommunityService {
         }
         mongoTemplate.remove(Query.query(Criteria.where("roomId").is(roomId)), VOICE_MEMBERS);
         mongoTemplate.remove(Query.query(Criteria.where("roomId").is(roomId)), VOICE_MODERATION);
+        mongoTemplate.remove(Query.query(Criteria.where("channelId").is(roomId)), MESSAGES);
         mongoTemplate.remove(Query.query(Criteria.where("id").is(roomId)), CHANNELS);
     }
 
@@ -465,8 +466,18 @@ public class CommunityService {
         long remaining = mongoTemplate.count(Query.query(Criteria.where("roomId").is(roomId)), VOICE_MEMBERS);
         if (remaining == 0) {
             mongoTemplate.remove(Query.query(Criteria.where("roomId").is(roomId)), VOICE_MODERATION);
+            mongoTemplate.remove(Query.query(Criteria.where("channelId").is(roomId)), MESSAGES);
             mongoTemplate.remove(Query.query(Criteria.where("id").is(roomId)), CHANNELS);
         }
+    }
+
+    private Document requireMessageableChannel(String channelId) {
+        Document channel = findOne(CHANNELS, "id", channelId, "Channel not found");
+        String type = channel.getString("type");
+        if (!"TEXT".equals(type) && !"VOICE".equals(type)) {
+            throw new BadRequestException("Channel does not support messages");
+        }
+        return channel;
     }
 
     private String liveKitRoomName(Document room) {
