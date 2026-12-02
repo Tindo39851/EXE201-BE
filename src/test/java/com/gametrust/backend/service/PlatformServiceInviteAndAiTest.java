@@ -242,6 +242,24 @@ class PlatformServiceInviteAndAiTest {
     }
 
     @Test
+    void updateMySquadProfileRejectsBioLongerThan160Characters() {
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("users")))
+                .thenReturn(new Document("username", "LongBioUser").append("isPremium", false));
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("player_profiles")))
+                .thenReturn(null);
+        UpdateSquadProfileRequest request = new UpdateSquadProfileRequest(
+                "Valorant", "Vàng", List.of("Flex"), "VN", true,
+                "a".repeat(161), true, null);
+
+        BadRequestException error = assertThrows(
+                BadRequestException.class,
+                () -> service.updateMySquadProfile(request, "LongBioUser"));
+
+        assertTrue(error.getMessage().contains("160"));
+        verify(mongoTemplate, never()).insert(any(Document.class), eq("player_profiles"));
+    }
+
+    @Test
     void invitePlayerBlocksDuplicatePendingAndCooldownInvites() {
         when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("player_profiles")))
                 .thenReturn(new Document("id", "p2").append("username", "NULLSHIFT"));

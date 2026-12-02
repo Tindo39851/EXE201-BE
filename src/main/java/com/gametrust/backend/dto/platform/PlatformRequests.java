@@ -58,7 +58,7 @@ public final class PlatformRequests {
             List<String> roles,
             String region,
             Boolean micAvailable,
-            String bio,
+            @Size(max = 160, message = "Lời giới thiệu không được vượt quá 160 ký tự") String bio,
             Boolean lookingForSquad,
             List<String> secondaryGames) {
     }

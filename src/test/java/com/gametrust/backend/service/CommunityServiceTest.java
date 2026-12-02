@@ -142,6 +142,49 @@ class CommunityServiceTest {
     }
 
     @Test
+    void getRoomRepairsMissingCustomRoomOwnerWithOldestActiveMember() {
+        Document room = voiceRoom(false, null);
+        room.put("ownerId", "departed-owner");
+        room.put("ownerUsername", "Gone");
+        Document oldestMember = new Document("id", "presence-1")
+                .append("roomId", "room-1")
+                .append("userId", "user-2")
+                .append("username", "SquadMate");
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("community_channels")))
+                .thenReturn(room);
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("voice_room_members")))
+                .thenReturn(List.of(oldestMember));
+
+        Map<String, Object> result = service.getRoom("room-1");
+
+        assertEquals("user-2", result.get("ownerId"));
+        assertEquals("SquadMate", result.get("ownerUsername"));
+        verify(mongoTemplate).updateFirst(any(Query.class), any(Update.class), eq("community_channels"));
+    }
+
+    @Test
+    void getRoomAssignsOldestActiveMemberAsOwnerForDefaultRoom() {
+        Document room = voiceRoom(false, null);
+        room.put("isDefault", true);
+        room.put("ownerId", "admin-user");
+        room.put("ownerUsername", "admin");
+        Document oldestMember = new Document("id", "presence-1")
+                .append("roomId", "room-1")
+                .append("userId", "user-2")
+                .append("username", "SquadMate");
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("community_channels")))
+                .thenReturn(room);
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("voice_room_members")))
+                .thenReturn(List.of(oldestMember));
+
+        Map<String, Object> result = service.getRoom("room-1");
+
+        assertEquals("user-2", result.get("ownerId"));
+        assertEquals("SquadMate", result.get("ownerUsername"));
+        verify(mongoTemplate).updateFirst(any(Query.class), any(Update.class), eq("community_channels"));
+    }
+
+    @Test
     void sendMessageAllowsValidImageOnlyAndRejectsEmptyOrInvalidOrOversizedImage() {
         Document channel = new Document("id", "room-1").append("gameId", "valorant").append("type", "VOICE");
         when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("community_channels")))
@@ -223,6 +266,41 @@ class CommunityServiceTest {
         List<Map<String, Object>> recs = service.recommendVoiceRooms("Tìm phòng Valorant");
         assertEquals(1, recs.size());
         assertEquals("room-pub", recs.get(0).get("id"));
+    }
+
+    @Test
+    void leaveVoiceRoomTransfersOwnershipToOldestRemainingMember() {
+        Document room = voiceRoom(false, null).append("ownerUsername", owner.getUsername());
+        Document nextOwner = new Document("roomId", "room-1")
+                .append("userId", member.getId())
+                .append("username", member.getUsername());
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("community_channels")))
+                .thenReturn(room, room, room);
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("voice_room_members")))
+                .thenReturn(nextOwner);
+        when(mongoTemplate.count(any(Query.class), eq("voice_room_members"))).thenReturn(1L);
+
+        service.leaveVoiceRoom("room-1", owner);
+
+        ArgumentCaptor<Update> updateCaptor = ArgumentCaptor.forClass(Update.class);
+        verify(mongoTemplate).updateFirst(any(Query.class), updateCaptor.capture(), eq("community_channels"));
+        Document update = updateCaptor.getValue().getUpdateObject().get("$set", Document.class);
+        assertEquals(member.getId(), update.getString("ownerId"));
+        assertEquals(member.getUsername(), update.getString("ownerUsername"));
+    }
+
+    @Test
+    void roomOwnerCanKickAnotherMember() {
+        Document room = voiceRoom(false, null);
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("community_channels")))
+                .thenReturn(room, room);
+        when(mongoTemplate.exists(any(Query.class), eq("voice_room_members"))).thenReturn(true);
+        when(mongoTemplate.count(any(Query.class), eq("voice_room_members"))).thenReturn(1L);
+
+        service.kickVoiceMember("room-1", member.getId(), owner);
+
+        verify(liveKitRoomAdminService).removeParticipant("voice_room-1", member.getId());
+        verify(mongoTemplate).remove(any(Query.class), eq("voice_room_members"));
     }
 
     private Document voiceRoom(boolean locked, String rawPassword) {

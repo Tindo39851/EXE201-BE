@@ -9,6 +9,7 @@ import org.bson.Document;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -71,6 +72,30 @@ class LiveKitWebhookServiceTest {
         assertTrue((Boolean) result.get("processed"));
         verify(mongoTemplate).remove(any(Query.class), eq("voice_room_members"));
         verify(mongoTemplate).updateMulti(any(Query.class), any(Update.class), eq("voice_session_audit"));
+    }
+
+    @Test
+    void participantLeftWebhookTransfersCustomRoomOwnership() {
+        Document room = channel()
+                .append("type", "VOICE")
+                .append("isDefault", false)
+                .append("ownerId", "user-123")
+                .append("ownerUsername", "playerOne");
+        Document nextOwner = new Document("roomId", "valorant_voice_1")
+                .append("userId", "user-456")
+                .append("username", "playerTwo");
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("community_channels")))
+                .thenReturn(room);
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("voice_room_members")))
+                .thenReturn(nextOwner);
+
+        service.processVerifiedEvent(event("participant_left", true));
+
+        ArgumentCaptor<Update> updateCaptor = ArgumentCaptor.forClass(Update.class);
+        verify(mongoTemplate).updateFirst(any(Query.class), updateCaptor.capture(), eq("community_channels"));
+        Document update = updateCaptor.getValue().getUpdateObject().get("$set", Document.class);
+        assertEquals("user-456", update.getString("ownerId"));
+        assertEquals("playerTwo", update.getString("ownerUsername"));
     }
 
     @Test

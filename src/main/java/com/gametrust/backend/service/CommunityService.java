@@ -420,10 +420,13 @@ public class CommunityService {
     }
 
     public Map<String, Object> getRoom(String roomId) {
-        Map<String, Object> room = publicDocument(requireChannel(roomId, "VOICE"));
+        Document roomDocument = requireChannel(roomId, "VOICE");
         Query membersQuery = Query.query(Criteria.where("roomId").is(roomId))
                 .with(Sort.by(Sort.Direction.ASC, "joinedAt"));
-        List<Map<String, Object>> members = find(membersQuery, VOICE_MEMBERS);
+        List<Document> memberDocuments = mongoTemplate.find(membersQuery, Document.class, VOICE_MEMBERS);
+        reconcileActiveOwner(roomDocument, memberDocuments);
+        Map<String, Object> room = publicDocument(roomDocument);
+        List<Map<String, Object>> members = memberDocuments.stream().map(this::publicDocument).toList();
         room.put("onlineCount", members.size());
         room.put("members", members);
         return room;
@@ -461,6 +464,7 @@ public class CommunityService {
         String previousRoomId = current != null ? current.getString("roomId") : null;
         mongoTemplate.remove(currentQuery, VOICE_MEMBERS);
         if (previousRoomId != null && !previousRoomId.equals(roomId)) {
+            transferOwnershipIfNeeded(previousRoomId, user.getId());
             cleanupEmptyCustomVoiceRoom(previousRoomId);
         }
         Document member = new Document()
@@ -490,6 +494,7 @@ public class CommunityService {
                 Criteria.where("userId").is(user.getId())
         ));
         mongoTemplate.remove(query, VOICE_MEMBERS);
+        transferOwnershipIfNeeded(roomId, user.getId());
         cleanupEmptyCustomVoiceRoom(roomId);
     }
 
@@ -526,9 +531,12 @@ public class CommunityService {
         return publicDocument(member);
     }
 
-    public void kickVoiceMember(String roomId, String memberUserId, UserPrincipal user) {
+    public synchronized void kickVoiceMember(String roomId, String memberUserId, UserPrincipal user) {
         Document room = requireChannel(roomId, "VOICE");
         requireManager(room, user);
+        if (user.getId().equals(memberUserId)) {
+            throw new BadRequestException("Hãy dùng chức năng rời phòng thay vì tự kick chính mình");
+        }
         Query query = new Query(new Criteria().andOperator(
                 Criteria.where("roomId").is(roomId),
                 Criteria.where("userId").is(memberUserId)
@@ -539,7 +547,64 @@ public class CommunityService {
         liveKitRoomAdminService.removeParticipant(liveKitRoomName(room), memberUserId);
         mongoTemplate.remove(query, VOICE_MEMBERS);
         mongoTemplate.remove(query, VOICE_MODERATION);
+        transferOwnershipIfNeeded(roomId, memberUserId);
         cleanupEmptyCustomVoiceRoom(roomId);
+    }
+
+    private void transferOwnershipIfNeeded(String roomId, String departingUserId) {
+        if (roomId == null || roomId.isBlank() || departingUserId == null || departingUserId.isBlank()) {
+            return;
+        }
+        Document room = mongoTemplate.findOne(Query.query(Criteria.where("id").is(roomId)), Document.class, CHANNELS);
+        if (room == null
+                || !"VOICE".equals(room.getString("type"))
+                || !departingUserId.equals(room.getString("ownerId"))) {
+            return;
+        }
+
+        Query nextOwnerQuery = Query.query(Criteria.where("roomId").is(roomId))
+                .with(Sort.by(Sort.Direction.ASC, "joinedAt"));
+        Document nextOwner = mongoTemplate.findOne(nextOwnerQuery, Document.class, VOICE_MEMBERS);
+        if (nextOwner == null) {
+            return;
+        }
+
+        mongoTemplate.updateFirst(
+                Query.query(Criteria.where("id").is(roomId).and("ownerId").is(departingUserId)),
+                new Update()
+                        .set("ownerId", nextOwner.getString("userId"))
+                        .set("ownerUsername", nextOwner.getString("username"))
+                        .set("updatedAt", Instant.now()),
+                CHANNELS);
+    }
+
+    private void reconcileActiveOwner(Document room, List<Document> members) {
+        if (room == null
+                || members == null
+                || members.isEmpty()) {
+            return;
+        }
+        String ownerId = room.getString("ownerId");
+        boolean ownerPresent = members.stream().anyMatch(member -> ownerId != null && ownerId.equals(member.getString("userId")));
+        if (ownerPresent) {
+            return;
+        }
+        Document nextOwner = members.get(0);
+        String nextOwnerId = nextOwner.getString("userId");
+        String nextOwnerUsername = nextOwner.getString("username");
+        if (nextOwnerId == null || nextOwnerId.isBlank()) {
+            return;
+        }
+        Query ownerQuery = Query.query(Criteria.where("id").is(room.getString("id")));
+        if (ownerId != null) {
+            ownerQuery.addCriteria(Criteria.where("ownerId").is(ownerId));
+        }
+        mongoTemplate.updateFirst(ownerQuery, new Update()
+                .set("ownerId", nextOwnerId)
+                .set("ownerUsername", nextOwnerUsername)
+                .set("updatedAt", Instant.now()), CHANNELS);
+        room.put("ownerId", nextOwnerId);
+        room.put("ownerUsername", nextOwnerUsername);
     }
 
     private void cleanupEmptyCustomVoiceRoom(String roomId) {
@@ -613,7 +678,10 @@ public class CommunityService {
     private boolean canManage(Document room, UserPrincipal user) {
         boolean privileged = user.getAuthorities().stream().anyMatch(authority ->
                 "ROLE_ADMIN".equals(authority.getAuthority()) || "ROLE_MODERATOR".equals(authority.getAuthority()));
-        return privileged || user.getId().equals(room.getString("ownerId"));
+        String ownerUsername = room.getString("ownerUsername");
+        return privileged
+                || user.getId().equals(room.getString("ownerId"))
+                || (ownerUsername != null && user.getUsername().equalsIgnoreCase(ownerUsername));
     }
 
     private Document findOne(String collection, String field, Object value, String error) {

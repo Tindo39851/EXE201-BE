@@ -17,6 +17,9 @@ public class VerifyOtpRegisterRequest {
 
     @NotBlank(message = "Password is required")
     @Size(min = 6, max = 100, message = "Password must be at least 6 characters")
+    @Pattern(
+            regexp = "^(?=.*\\p{Lu})(?=.*[^\\p{L}\\p{N}\\s]).+$",
+            message = "Mật khẩu phải có ít nhất 1 chữ in hoa và 1 ký tự đặc biệt")
     private String password;
 
     @NotBlank(message = "OTP is required")

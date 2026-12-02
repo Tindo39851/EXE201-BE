@@ -81,6 +81,7 @@ class LiveKitVoiceServiceTest {
         assertEquals(true, video.get("canPublish"));
         assertEquals(true, video.get("canSubscribe"));
         assertEquals(false, video.get("canPublishData"));
+        assertEquals(true, video.get("canUpdateOwnMetadata"));
         assertEquals("voice_valorant_voice_1", video.get("room"));
         assertEquals(List.of("microphone"), video.get("canPublishSources"));
         assertNotNull(jwt.getExpiresAtAsInstant());

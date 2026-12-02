@@ -10,13 +10,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import retrofit2.Call;
 import retrofit2.Response;
 
 import java.io.IOException;
+import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -93,7 +96,11 @@ class LiveKitRoomAdminServiceTest {
 
         service.removeParticipant("room-1", "user-1");
 
-        verify(client).removeParticipant(eq("room-1"), eq("user-1"), anyLong());
+        ArgumentCaptor<Long> revokeTimestamp = ArgumentCaptor.forClass(Long.class);
+        verify(client).removeParticipant(eq("room-1"), eq("user-1"), revokeTimestamp.capture());
+        long now = Instant.now().getEpochSecond();
+        assertTrue(Math.abs(now - revokeTimestamp.getValue()) <= 5,
+                "LiveKit revoke timestamp must use Unix seconds, not milliseconds");
     }
 
     @Test

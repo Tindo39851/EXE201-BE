@@ -10,6 +10,7 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -136,12 +137,38 @@ public class LiveKitWebhookService {
                 Criteria.where("userId").is(userId)
         ));
         mongoTemplate.remove(roomMember, VOICE_MEMBERS);
+        transferOwnershipIfNeeded(room, userId);
         mongoTemplate.updateMulti(new Query(new Criteria().andOperator(
                         Criteria.where("roomId").is(room.getString("id")),
                         Criteria.where("userId").is(userId),
                         Criteria.where("leftAt").exists(false)
                 )), Update.update("leftAt", Instant.now()), VOICE_AUDIT);
         return true;
+    }
+
+    private void transferOwnershipIfNeeded(Document room, String departingUserId) {
+        if (departingUserId == null
+                || departingUserId.isBlank()
+                || Boolean.TRUE.equals(room.getBoolean("isDefault"))
+                || !departingUserId.equals(room.getString("ownerId"))) {
+            return;
+        }
+        String roomId = room.getString("id");
+        Document nextOwner = mongoTemplate.findOne(
+                Query.query(Criteria.where("roomId").is(roomId))
+                        .with(Sort.by(Sort.Direction.ASC, "joinedAt")),
+                Document.class,
+                VOICE_MEMBERS);
+        if (nextOwner == null) {
+            return;
+        }
+        mongoTemplate.updateFirst(
+                Query.query(Criteria.where("id").is(roomId).and("ownerId").is(departingUserId)),
+                new Update()
+                        .set("ownerId", nextOwner.getString("userId"))
+                        .set("ownerUsername", nextOwner.getString("username"))
+                        .set("updatedAt", Instant.now()),
+                CHANNELS);
     }
 
     private boolean handleRoomFinished(LivekitWebhook.WebhookEvent event) {

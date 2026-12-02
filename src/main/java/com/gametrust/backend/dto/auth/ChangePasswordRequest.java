@@ -1,6 +1,7 @@
 package com.gametrust.backend.dto.auth;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 public class ChangePasswordRequest {
@@ -10,6 +11,9 @@ public class ChangePasswordRequest {
 
     @NotBlank(message = "Vui lòng nhập mật khẩu mới")
     @Size(min = 6, max = 128, message = "Mật khẩu mới phải từ 6 đến 128 ký tự")
+    @Pattern(
+            regexp = "^(?=.*\\p{Lu})(?=.*[^\\p{L}\\p{N}\\s]).+$",
+            message = "Mật khẩu mới phải có ít nhất 1 chữ in hoa và 1 ký tự đặc biệt")
     private String newPassword;
 
     public ChangePasswordRequest() {

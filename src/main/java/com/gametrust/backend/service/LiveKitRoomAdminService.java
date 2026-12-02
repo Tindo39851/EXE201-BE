@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 import retrofit2.Response;
 
 import java.io.IOException;
+import java.time.Instant;
 
 @Service
 public class LiveKitRoomAdminService {
@@ -63,7 +64,9 @@ public class LiveKitRoomAdminService {
     public void removeParticipant(String roomName, String participantIdentity) {
         try {
             Response<Void> response = roomServiceClient
-                    .removeParticipant(roomName, participantIdentity, System.currentTimeMillis())
+                    // LiveKit validates revoke_token_ts as a Unix timestamp in seconds and
+                    // rejects millisecond values because they are far in the future.
+                    .removeParticipant(roomName, participantIdentity, Instant.now().getEpochSecond())
                     .execute();
             if (!response.isSuccessful()) {
                 throw new BadRequestException("LiveKit could not remove this participant");

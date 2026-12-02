@@ -274,6 +274,9 @@ public class PlatformService {
         if (request.micAvailable() != null) doc.put("micAvailable", request.micAvailable());
         if (request.bio() != null && !request.bio().isBlank()) {
             String trimmedBio = request.bio().trim();
+            if (trimmedBio.length() > 160) {
+                throw new BadRequestException("Lời giới thiệu không được vượt quá 160 ký tự");
+            }
             contentModerationService.enforceCleanContent(trimmedBio, username, "PLAYER", "Giới thiệu hồ sơ Squad");
             doc.put("description", trimmedBio);
         }

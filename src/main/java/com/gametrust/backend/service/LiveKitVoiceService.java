@@ -10,6 +10,7 @@ import io.livekit.server.CanPublish;
 import io.livekit.server.CanPublishData;
 import io.livekit.server.CanPublishSources;
 import io.livekit.server.CanSubscribe;
+import io.livekit.server.CanUpdateOwnMetadata;
 import io.livekit.server.RoomJoin;
 import io.livekit.server.RoomName;
 import org.bson.Document;
@@ -103,7 +104,8 @@ public class LiveKitVoiceService {
                 new RoomName(livekitRoomName),
                 new CanPublish(!serverMuted),
                 new CanSubscribe(true),
-                new CanPublishData(false)
+                new CanPublishData(false),
+                new CanUpdateOwnMetadata(true)
         );
         if (!serverMuted) {
             token.addGrants(new CanPublishSources(List.of("microphone")));
@@ -125,7 +127,10 @@ public class LiveKitVoiceService {
     private boolean canManage(Document room, UserPrincipal user) {
         boolean privileged = user.getAuthorities().stream().anyMatch(authority ->
                 "ROLE_ADMIN".equals(authority.getAuthority()) || "ROLE_MODERATOR".equals(authority.getAuthority()));
-        return privileged || user.getId().equals(room.getString("ownerId"));
+        String ownerUsername = room.getString("ownerUsername");
+        return privileged
+                || user.getId().equals(room.getString("ownerId"))
+                || (ownerUsername != null && user.getUsername().equalsIgnoreCase(ownerUsername));
     }
 
 }
