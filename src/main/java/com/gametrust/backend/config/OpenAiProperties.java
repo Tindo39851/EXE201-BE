@@ -10,7 +10,7 @@ public class OpenAiProperties {
     private String apiKey;
     private String model = "gpt-4.1-mini";
     private String baseUrl = "https://api.openai.com/v1";
-    private int maxOutputTokens = 600;
+    private int maxOutputTokens = 1200;
 
     public String getApiKey() {
         return apiKey;
