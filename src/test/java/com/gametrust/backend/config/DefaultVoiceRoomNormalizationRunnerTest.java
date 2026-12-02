@@ -96,44 +96,31 @@ class DefaultVoiceRoomNormalizationRunnerTest {
     }
 
     @Test
-    void repairsCorruptedSampleBotAndUnsupportedGamesWithoutTouchingCleanBots() {
-        Document corruptedAxiom = new Document()
-                .append("id", "p1")
-                .append("username", "AXIOM_V")
-                .append("game", "Valorant")
-                .append("rank", "Chưa xếp hạng")
-                .append("description", "<img src=x onerror=alert(1)>");
+    void purgesLegacyMockCollectionsAndReturnsTotalDeletedCount() {
+        when(mongoTemplate.remove(any(Query.class), any(String.class))).thenAnswer(invocation -> {
+            String collection = invocation.getArgument(1, String.class);
+            return switch (collection) {
+                case "player_profiles" -> com.mongodb.client.result.DeleteResult.acknowledged(6);
+                case "social_posts" -> com.mongodb.client.result.DeleteResult.acknowledged(4);
+                case "clans" -> com.mongodb.client.result.DeleteResult.acknowledged(8);
+                case "reputation_metrics" -> com.mongodb.client.result.DeleteResult.acknowledged(1);
+                default -> com.mongodb.client.result.DeleteResult.acknowledged(0);
+            };
+        });
 
-        Document legacyCs2 = new Document()
-                .append("id", "p2")
-                .append("username", "NULLSHIFT")
-                .append("game", "CS2")
-                .append("rank", "Global Elite")
-                .append("description", "3k+ hours GE");
+        long removed = runner.purgeLegacyMockData();
+        assertEquals(19L, removed);
 
-        Document cleanBot = new Document()
-                .append("id", "p3")
-                .append("username", "CR4WLER")
-                .append("game", "League of Legends")
-                .append("rank", "Thách Đấu")
-                .append("description", "Clean description");
-
-        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("player_profiles")))
-                .thenReturn(List.of(corruptedAxiom, legacyCs2, cleanBot));
-
-        int repaired = runner.normalizeLegacySamplePlayerProfiles();
-        assertEquals(2, repaired);
-
-        ArgumentCaptor<Update> updateCaptor = ArgumentCaptor.forClass(Update.class);
-        verify(mongoTemplate, times(2))
-                .updateFirst(any(Query.class), updateCaptor.capture(), eq("player_profiles"));
-
-        Document set1 = updateCaptor.getAllValues().get(0).getUpdateObject().get("$set", Document.class);
-        assertEquals("Valorant", set1.getString("game"));
-        assertEquals("Tỏa Sáng", set1.getString("rank"));
-        assertEquals(false, set1.getBoolean("isRealUser"));
-
-        Document set2 = updateCaptor.getAllValues().get(1).getUpdateObject().get("$set", Document.class);
-        assertEquals("Liên Quân", set2.getString("game"));
+        verify(mongoTemplate).remove(any(Query.class), eq("player_profiles"));
+        verify(mongoTemplate).remove(any(Query.class), eq("social_posts"));
+        verify(mongoTemplate).remove(any(Query.class), eq("online_players"));
+        verify(mongoTemplate).remove(any(Query.class), eq("trending_tags"));
+        verify(mongoTemplate).remove(any(Query.class), eq("reputation_reports"));
+        verify(mongoTemplate).remove(any(Query.class), eq("reputation_reviews"));
+        verify(mongoTemplate).remove(any(Query.class), eq("top_rep_players"));
+        verify(mongoTemplate).remove(any(Query.class), eq("tournaments"));
+        verify(mongoTemplate).remove(any(Query.class), eq("tournament_brackets"));
+        verify(mongoTemplate).remove(any(Query.class), eq("clans"));
+        verify(mongoTemplate).remove(any(Query.class), eq("reputation_metrics"));
     }
 }

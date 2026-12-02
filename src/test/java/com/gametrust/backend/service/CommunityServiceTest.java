@@ -203,6 +203,28 @@ class CommunityServiceTest {
         verify(mongoTemplate).insert(any(Map.class), eq("reputation_reports"));
     }
 
+    @Test
+    void recommendVoiceRooms_ExcludesPasswordAndPrivateRooms() {
+        when(mongoTemplate.findAll(eq(Document.class), eq("game_hubs")))
+                .thenReturn(List.of(new Document("id", "valorant").append("name", "Valorant")));
+
+        Document pwRoom = voiceRoom(false, "secret123");
+        Document privateRoom = new Document("id", "room-priv").append("gameId", "valorant")
+                .append("name", "Private Squad").append("type", "VOICE").append("visibility", "Private")
+                .append("capacity", 5);
+        Document publicRoom = new Document("id", "room-pub").append("gameId", "valorant")
+                .append("name", "Public Squad").append("type", "VOICE").append("visibility", "Public")
+                .append("capacity", 5);
+
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("community_channels")))
+                .thenReturn(List.of(pwRoom, privateRoom, publicRoom));
+        when(mongoTemplate.count(any(Query.class), eq("voice_room_members"))).thenReturn(1L);
+
+        List<Map<String, Object>> recs = service.recommendVoiceRooms("Tìm phòng Valorant");
+        assertEquals(1, recs.size());
+        assertEquals("room-pub", recs.get(0).get("id"));
+    }
+
     private Document voiceRoom(boolean locked, String rawPassword) {
         Document doc = new Document()
                 .append("id", "room-1")

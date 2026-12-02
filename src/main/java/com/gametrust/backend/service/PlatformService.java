@@ -34,6 +34,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -324,38 +325,98 @@ public class PlatformService {
     }
 
     public Map<String, Object> matchmake(MatchmakingRequest request, String username) {
-        String rawGame = request.gameId() != null ? request.gameId().toLowerCase() : "valorant";
-        String normalizedGame = rawGame.contains("val") ? "valorant" :
-                (rawGame.contains("lol") || rawGame.contains("league") ? "league-of-legends" : rawGame);
+        String normalizedGame = normalizeMatchmakeGameId(request.gameId());
+        String playerGameName = matchmakeGameDisplayName(normalizedGame);
+        String rankReq = request.rank() != null && !request.rank().isBlank() ? request.rank().trim() : "Tất cả rank";
+        String roleReq = request.primaryRole() != null && !request.primaryRole().isBlank() ? request.primaryRole().trim() : "Flex";
 
-        // 1. Tìm phòng voice đang mở cho tựa game này và còn chỗ
+        // 1. Tìm phòng voice công khai đang mở cho tựa game này và còn chỗ (ưu tiên phòng đã có người & khớp rank)
         Query roomQuery = Query.query(Criteria.where("type").is("VOICE")
                 .and("locked").is(false)
                 .and("gameId").regex(Pattern.compile("^" + Pattern.quote(normalizedGame) + "$", Pattern.CASE_INSENSITIVE)));
 
-        List<Document> availableRooms = mongoTemplate.find(roomQuery, Document.class, "community_channels");
-        Document selectedRoom = null;
-        for (Document r : availableRooms) {
-            String rId = r.getString("id");
-            long online = mongoTemplate.count(Query.query(Criteria.where("roomId").is(rId)), "voice_room_members");
-            int capacity = r.getInteger("capacity", 5);
-            if (online < capacity) {
-                selectedRoom = r;
-                break;
+        List<Document> candidateRooms = mongoTemplate.find(roomQuery, Document.class, "community_channels");
+        Map<String, Integer> onlineCountByRoom = new HashMap<>();
+        List<String> candidateRoomIds = candidateRooms.stream()
+                .map(r -> r.getString("id"))
+                .filter(id -> id != null && !id.isBlank())
+                .toList();
+        if (!candidateRoomIds.isEmpty()) {
+            List<Document> members = mongoTemplate.find(
+                    Query.query(Criteria.where("roomId").in(candidateRoomIds)),
+                    Document.class,
+                    "voice_room_members"
+            );
+            for (Document m : members) {
+                String rid = m.getString("roomId");
+                if (rid != null) {
+                    onlineCountByRoom.merge(rid, 1, Integer::sum);
+                }
             }
         }
 
-        // 2. Nếu không có phòng nào còn chỗ, tự động tạo phòng mới cho Squad
+        Document selectedRoom = null;
+        int selectedOnline = 0;
+        int selectedCapacity = 5;
+        int bestRoomScore = Integer.MIN_VALUE;
+
+        for (Document r : candidateRooms) {
+            if (Boolean.TRUE.equals(r.getBoolean("hasPassword")) || (r.getString("passwordHash") != null && !r.getString("passwordHash").isBlank())) {
+                continue;
+            }
+            String visibility = r.getString("visibility");
+            if ("Private".equalsIgnoreCase(visibility) || "Clan Only".equalsIgnoreCase(visibility)) {
+                continue;
+            }
+            String rId = r.getString("id");
+            int online = onlineCountByRoom.getOrDefault(rId, 0);
+            int capacity = r.getInteger("capacity", 5);
+            if (online >= capacity) {
+                continue;
+            }
+            int score = online * 10;
+            String roomRank = String.valueOf(r.getOrDefault("rankRequirement", "")).toLowerCase();
+            if (!rankReq.isBlank() && roomRank.contains(rankReq.toLowerCase())) {
+                score += 5;
+            }
+            if (score > bestRoomScore) {
+                bestRoomScore = score;
+                selectedRoom = r;
+                selectedOnline = online;
+                selectedCapacity = capacity;
+            }
+        }
+
+        // 2. Nếu không có phòng công khai phù hợp còn chỗ, tự động tạo phòng mới cho Squad
+        boolean createdNewRoom = false;
         if (selectedRoom == null) {
+            createdNewRoom = true;
             String newRoomId = "room_squad_" + shortId();
+            String ownerId = username != null ? username : "guest";
+            if (username != null && !username.isBlank()) {
+                Document userDoc = mongoTemplate.findOne(
+                        Query.query(Criteria.where("username").is(username)),
+                        Document.class,
+                        "users"
+                );
+                String realUserId = extractUserId(userDoc);
+                if (realUserId != null) {
+                    ownerId = realUserId;
+                }
+            }
             selectedRoom = new Document()
                     .append("id", newRoomId)
                     .append("gameId", normalizedGame)
-                    .append("name", "⚡ " + request.primaryRole() + " Squad - " + request.rank())
+                    .append("name", "Squad " + roleReq + " · " + rankReq)
                     .append("slug", "squad-" + newRoomId)
                     .append("type", "VOICE")
+                    .append("visibility", "Public")
+                    .append("hasPassword", false)
+                    .append("rankRequirement", rankReq)
+                    .append("playMode", "Đấu Hạng")
+                    .append("personalityTags", List.of(request.micRequired() ? "Có mic" : "Vui vẻ", "Tryhard"))
                     .append("livekitRoomName", "voice_" + normalizedGame + "_" + newRoomId)
-                    .append("ownerId", username != null ? username : "guest")
+                    .append("ownerId", ownerId)
                     .append("ownerUsername", username != null ? username : "guest")
                     .append("capacity", 5)
                     .append("locked", false)
@@ -363,19 +424,88 @@ public class PlatformService {
                     .append("position", 99L)
                     .append("createdAt", Instant.now());
             mongoTemplate.insert(selectedRoom, "community_channels");
+            selectedOnline = 0;
+            selectedCapacity = 5;
         }
+
+        // 3. Tìm tối đa 4 đồng đội phù hợp trong player_profiles
+        List<Map<String, Object>> candidatePlayers = getPlayers(
+                playerGameName, null, null, null, request.micRequired() ? Boolean.TRUE : null, username);
+        List<String> neededLower = request.neededRoles() == null ? List.of()
+                : request.neededRoles().stream().map(r -> r.trim().toLowerCase()).toList();
+        String regionLower = request.region() != null ? request.region().trim().toLowerCase() : "";
+
+        List<Map<String, Object>> matchedPlayers = candidatePlayers.stream()
+                .sorted((a, b) -> Integer.compare(
+                        scoreMatchmakePlayer(b, rankReq, neededLower, regionLower),
+                        scoreMatchmakePlayer(a, rankReq, neededLower, regionLower)))
+                .limit(4)
+                .toList();
 
         String actualRoomId = selectedRoom.getString("id");
         String actualRoomName = selectedRoom.getString("name");
+        int matchedCount = Math.min(selectedCapacity, selectedOnline + 1);
 
-        return doc(
-                "lobbyId", actualRoomId,
-                "roomId", actualRoomId,
-                "game", normalizedGame,
-                "roomName", actualRoomName,
-                "voiceChannelUrl", "/voice-lounges?joinRoom=" + actualRoomId,
-                "status", "MATCHED"
-        );
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("lobbyId", actualRoomId);
+        result.put("roomId", actualRoomId);
+        result.put("game", normalizedGame);
+        result.put("roomName", actualRoomName);
+        result.put("matchedCount", matchedCount);
+        result.put("maxPlayers", selectedCapacity);
+        result.put("onlineCount", selectedOnline);
+        result.put("createdNewRoom", createdNewRoom);
+        result.put("voiceChannelUrl", "/voice-lounges?joinRoom=" + actualRoomId);
+        result.put("matchedPlayers", matchedPlayers);
+        result.put("status", "MATCHED");
+        return result;
+    }
+
+    static String normalizeMatchmakeGameId(String rawGameId) {
+        String raw = rawGameId == null ? "" : rawGameId.trim().toLowerCase();
+        if (raw.contains("val")) return "valorant";
+        if (raw.contains("lol") || raw.contains("league") || raw.contains("lmht")) return "league-of-legends";
+        if (raw.contains("lq") || raw.contains("lien-quan") || raw.contains("lien quan") || raw.contains("aov")) return "lien-quan";
+        if (raw.contains("ff") || raw.contains("free")) return "free-fire";
+        return "valorant";
+    }
+
+    static String matchmakeGameDisplayName(String normalizedGameId) {
+        return switch (normalizedGameId) {
+            case "league-of-legends" -> "League of Legends";
+            case "lien-quan" -> "Liên Quân";
+            case "free-fire" -> "Free Fire";
+            default -> "Valorant";
+        };
+    }
+
+    private int scoreMatchmakePlayer(
+            Map<String, Object> player,
+            String rankReq,
+            List<String> neededLower,
+            String regionLower) {
+        int score = 0;
+        String pRank = String.valueOf(player.getOrDefault("rank", "")).toLowerCase();
+        if (!rankReq.isBlank() && pRank.contains(rankReq.toLowerCase())) {
+            score += 20;
+        }
+        String pTz = String.valueOf(player.getOrDefault("timezone", "")).toLowerCase();
+        if (!regionLower.isBlank() && pTz.contains(regionLower)) {
+            score += 10;
+        }
+        Object rolesObj = player.get("roles");
+        if (rolesObj instanceof Collection<?> roles && !neededLower.isEmpty()) {
+            for (Object r : roles) {
+                String rStr = String.valueOf(r).trim().toLowerCase();
+                if (neededLower.contains("any") || neededLower.contains(rStr)) {
+                    score += 15;
+                }
+            }
+        }
+        if (Boolean.TRUE.equals(player.get("isPremium"))) {
+            score += 5;
+        }
+        return score;
     }
 
     public Map<String, Object> invitePlayer(String playerId, String roomId, String username) {
@@ -638,7 +768,110 @@ public class PlatformService {
     }
 
     public Map<String, Object> getMetrics() {
-        return publicDocument(findOne("reputation_metrics", "id", "platform", "Metrics not found"));
+        List<Document> users = mongoTemplate.findAll(Document.class, "users");
+        double totalRep100 = 0.0;
+        for (Document user : users) {
+            int score = (user.get("reputationScore") instanceof Number n) ? n.intValue() : 100;
+            totalRep100 += Math.max(0, Math.min(100, score));
+        }
+        double avgRepScore = users.isEmpty()
+                ? 0.0
+                : Math.round(((totalRep100 / users.size()) / 10.0) * 10.0) / 10.0;
+
+        long acceptedInvites = mongoTemplate.count(
+                Query.query(Criteria.where("status").is("ACCEPTED")),
+                "player_invites"
+        );
+        long customVoiceRooms = mongoTemplate.count(
+                Query.query(new Criteria().andOperator(
+                        Criteria.where("type").is("VOICE"),
+                        Criteria.where("isDefault").ne(true)
+                )),
+                "community_channels"
+        );
+        long squadsFormed = acceptedInvites + customVoiceRooms;
+
+        Set<String> activeUserKeys = new HashSet<>();
+        for (Document member : mongoTemplate.findAll(Document.class, "voice_room_members")) {
+            String key = member.getString("userId");
+            if (key == null || key.isBlank()) {
+                key = member.getString("username");
+            }
+            if (key != null && !key.isBlank()) {
+                activeUserKeys.add(key.trim().toLowerCase(Locale.ROOT));
+            }
+        }
+        Query realProfilesQuery = Query.query(Criteria.where("userId").ne(null));
+        for (Document profile : mongoTemplate.find(realProfilesQuery, Document.class, "player_profiles")) {
+            String key = profile.getString("userId");
+            if (key != null && !key.isBlank()) {
+                activeUserKeys.add(key.trim().toLowerCase(Locale.ROOT));
+            }
+        }
+        long activeNow = activeUserKeys.size();
+
+        long auditSessions = mongoTemplate.count(new Query(), "voice_session_audit");
+        long activeMembers = mongoTemplate.count(new Query(), "voice_room_members");
+        long totalSessions = auditSessions + activeMembers;
+
+        List<Document> reports = mongoTemplate.findAll(Document.class, "reputation_reports");
+        long violationReports = 0;
+        long resolvedReports = 0;
+        for (Document report : reports) {
+            String status = String.valueOf(report.getOrDefault("status", "")).trim().toUpperCase(Locale.ROOT);
+            String type = String.valueOf(report.getOrDefault("type", "")).trim().toUpperCase(Locale.ROOT);
+            if ("CONFIRMED".equals(status) || "TEMP BANNED".equals(status) || "BANNED".equals(status)
+                    || "TOXICITY".equals(type) || "PROFANITY".equals(type)) {
+                violationReports++;
+            }
+            if (!"PENDING".equals(status) && !status.isBlank()) {
+                resolvedReports++;
+            }
+        }
+
+        long activityBase = Math.max(1L, users.size() + totalSessions);
+        double toxicityRate = reports.isEmpty()
+                ? 0.0
+                : Math.min(100.0, Math.round((violationReports * 100.0 / activityBase) * 10.0) / 10.0);
+        double successRate = (users.isEmpty() && totalSessions == 0)
+                ? 0.0
+                : Math.max(0.0, Math.round((100.0 - toxicityRate) * 10.0) / 10.0);
+
+        List<Document> reviews = mongoTemplate.findAll(Document.class, "reputation_reviews");
+        Map<String, Long> starCounts = new LinkedHashMap<>();
+        for (int star = 5; star >= 1; star--) {
+            starCounts.put(String.valueOf(star), 0L);
+        }
+        long positiveReviews = 0;
+        for (Document review : reviews) {
+            int stars = (review.get("stars") instanceof Number n) ? n.intValue() : 5;
+            stars = Math.max(1, Math.min(5, stars));
+            String starKey = String.valueOf(stars);
+            starCounts.put(starKey, starCounts.getOrDefault(starKey, 0L) + 1L);
+            if (stars >= 4) {
+                positiveReviews++;
+            }
+        }
+
+        Map<String, Integer> ringScores = new LinkedHashMap<>();
+        ringScores.put("repRatio", users.isEmpty() ? 0 : (int) Math.round(avgRepScore * 10.0));
+        ringScores.put("cleanRate", (users.isEmpty() && reports.isEmpty()) ? 0 : (int) Math.round(Math.max(0.0, 100.0 - toxicityRate)));
+        ringScores.put("positiveReviewRate", reviews.isEmpty() ? 0 : (int) Math.round((positiveReviews * 100.0) / reviews.size()));
+        ringScores.put("resolvedReportRate", reports.isEmpty() ? 0 : (int) Math.round((resolvedReports * 100.0) / reports.size()));
+
+        Map<String, Object> metrics = new LinkedHashMap<>();
+        metrics.put("id", "platform");
+        metrics.put("avgRepScore", avgRepScore);
+        metrics.put("squadsFormed", squadsFormed);
+        metrics.put("activeNow", activeNow);
+        metrics.put("totalSessions", totalSessions);
+        metrics.put("toxicityRate", toxicityRate);
+        metrics.put("successRate", successRate);
+        metrics.put("totalReviews", reviews.size());
+        metrics.put("totalReports", reports.size());
+        metrics.put("starCounts", starCounts);
+        metrics.put("ringScores", ringScores);
+        return metrics;
     }
 
     public List<Map<String, Object>> getReports() {
@@ -832,7 +1065,59 @@ public class PlatformService {
     }
 
     public List<Map<String, Object>> getTopPlayers() {
-        return find(new Query().with(Sort.by(Sort.Direction.ASC, "rank")), "top_rep_players");
+        List<Document> users = mongoTemplate.find(
+                new Query().with(Sort.by(Sort.Direction.DESC, "reputationScore")).limit(10),
+                Document.class,
+                "users"
+        );
+        if (users.isEmpty()) {
+            return List.of();
+        }
+
+        Map<String, Document> profileByUserId = new HashMap<>();
+        for (Document profile : mongoTemplate.find(
+                Query.query(Criteria.where("userId").ne(null)),
+                Document.class,
+                "player_profiles"
+        )) {
+            String uid = profile.getString("userId");
+            if (uid != null && !profileByUserId.containsKey(uid)) {
+                profileByUserId.put(uid, profile);
+            }
+        }
+
+        List<String> colors = List.of("text-gt-cyan", "text-gt-green", "text-gt-blue", "text-gt-purple");
+        List<Map<String, Object>> result = new ArrayList<>();
+        int rank = 1;
+        for (Document user : users) {
+            String username = user.getString("username");
+            if (username == null || username.isBlank()) {
+                continue;
+            }
+            Object idObj = user.get("_id");
+            String userId = idObj != null ? String.valueOf(idObj) : null;
+            Document profile = userId != null ? profileByUserId.get(userId) : null;
+
+            int rep100 = (user.get("reputationScore") instanceof Number n) ? n.intValue() : 100;
+            double rep10 = Math.round((Math.max(0, Math.min(100, rep100)) / 10.0) * 10.0) / 10.0;
+            String game = profile != null && profile.getString("game") != null && !profile.getString("game").isBlank()
+                    ? profile.getString("game")
+                    : "Đa nền tảng";
+            String tier = profile != null && profile.getString("rank") != null && !profile.getString("rank").isBlank()
+                    ? profile.getString("rank")
+                    : (rep100 >= 95 ? "Xuất sắc" : rep100 >= 85 ? "Đáng tin cậy" : rep100 >= 70 ? "Ổn định" : "Cần cải thiện");
+
+            result.add(doc(
+                    "rank", rank,
+                    "name", username,
+                    "game", game,
+                    "tier", tier,
+                    "rep", String.format(Locale.US, "%.1f", rep10),
+                    "color", colors.get((rank - 1) % colors.size())
+            ));
+            rank++;
+        }
+        return result;
     }
 
     public List<Map<String, Object>> getPosts(String category, String currentUserId) {
@@ -1145,11 +1430,108 @@ public class PlatformService {
     }
 
     public List<Map<String, Object>> getOnlinePlayers() {
-        return find(new Query(), "online_players");
+        List<Document> profiles = mongoTemplate.find(
+                Query.query(Criteria.where("userId").ne(null))
+                        .with(Sort.by(Sort.Direction.DESC, "createdAt"))
+                        .limit(8),
+                Document.class,
+                "player_profiles"
+        );
+        List<Document> voiceMembers = mongoTemplate.find(
+                new Query().with(Sort.by(Sort.Direction.DESC, "joinedAt")).limit(8),
+                Document.class,
+                "voice_room_members"
+        );
+
+        Map<String, Map<String, Object>> seen = new LinkedHashMap<>();
+        for (Document profile : profiles) {
+            String username = profile.getString("username");
+            if (username == null || username.isBlank()) {
+                continue;
+            }
+            String key = username.trim().toLowerCase(Locale.ROOT);
+            String accent = String.valueOf(profile.getOrDefault("accentColor", "cyan")).trim().toLowerCase(Locale.ROOT);
+            String status = String.valueOf(profile.getOrDefault("status", "LFG")).trim().toUpperCase(Locale.ROOT);
+            String initial = username.substring(0, 1).toUpperCase(Locale.ROOT);
+            seen.putIfAbsent(key, doc(
+                    "username", username,
+                    "initial", initial,
+                    "color", "border-gt-" + accent + " text-gt-" + accent,
+                    "tag", status.isBlank() ? "LFG" : status
+            ));
+        }
+
+        for (Document member : voiceMembers) {
+            String username = member.getString("username");
+            if (username == null || username.isBlank()) {
+                continue;
+            }
+            String key = username.trim().toLowerCase(Locale.ROOT);
+            String initial = username.substring(0, 1).toUpperCase(Locale.ROOT);
+            seen.putIfAbsent(key, doc(
+                    "username", username,
+                    "initial", initial,
+                    "color", "border-gt-green text-gt-green",
+                    "tag", "VOICE"
+            ));
+        }
+
+        return seen.values().stream().limit(8).toList();
     }
 
     public List<Map<String, Object>> getTrendingTags() {
-        return find(new Query(), "trending_tags");
+        List<Document> posts = mongoTemplate.find(
+                new Query().with(Sort.by(Sort.Direction.DESC, "createdAt")).limit(50),
+                Document.class,
+                "social_posts"
+        );
+        if (posts.isEmpty()) {
+            return List.of();
+        }
+
+        Map<String, Long> tagCounts = new LinkedHashMap<>();
+        Pattern hashtagPattern = Pattern.compile("#[\\p{L}0-9_]+");
+        for (Document post : posts) {
+            String content = post.getString("content");
+            if (content != null && !content.isBlank()) {
+                Matcher matcher = hashtagPattern.matcher(content);
+                while (matcher.find()) {
+                    String tag = matcher.group();
+                    tagCounts.merge(tag, 1L, Long::sum);
+                }
+            }
+        }
+
+        if (tagCounts.isEmpty()) {
+            for (Document post : posts) {
+                String tag = post.getString("tag");
+                if (tag != null && !tag.isBlank()) {
+                    String normalized = tag.startsWith("#") ? tag : "#" + tag.trim();
+                    tagCounts.merge(normalized, 1L, Long::sum);
+                }
+            }
+        }
+
+        List<String> colors = List.of(
+                "text-gt-cyan hover:text-white",
+                "text-gt-magenta hover:text-white",
+                "text-gt-yellow hover:text-white",
+                "text-gt-green hover:text-white"
+        );
+        List<Map<String, Object>> result = new ArrayList<>();
+        int index = 0;
+        for (Map.Entry<String, Long> entry : tagCounts.entrySet().stream()
+                .sorted((a, b) -> Long.compare(b.getValue(), a.getValue()))
+                .limit(5)
+                .toList()) {
+            result.add(doc(
+                    "tag", entry.getKey(),
+                    "count", String.valueOf(entry.getValue()),
+                    "color", colors.get(index % colors.size())
+            ));
+            index++;
+        }
+        return result;
     }
 
     private void addExactFilter(Query query, String field, String value) {

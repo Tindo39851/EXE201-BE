@@ -1,6 +1,7 @@
 package com.gametrust.backend.service;
 
 import com.gametrust.backend.config.OpenAiProperties;
+import com.gametrust.backend.dto.platform.PlatformRequests.MatchmakingRequest;
 import com.gametrust.backend.dto.platform.PlatformRequests.UpdateSquadProfileRequest;
 import com.gametrust.backend.exception.BadRequestException;
 import org.bson.Document;
@@ -435,5 +436,64 @@ class PlatformServiceInviteAndAiTest {
         assertEquals("Phòng r2 hợp leo rank nghiêm túc.", recs.get(0).get("aiReason"));
         assertEquals(List.of("Tryhard", "Có mic"), recs.get(0).get("matchedTraits"));
         assertEquals("r1", recs.get(1).get("id"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void matchmakeNormalizesAllGamesSkipsProtectedRoomsAndReturnsMatchedPlayers() {
+        Document pwRoom = new Document("id", "r_pw").append("name", "Locked PW").append("gameId", "lien-quan")
+                .append("type", "VOICE").append("locked", false).append("hasPassword", true).append("capacity", 5);
+        Document openRoom = new Document("id", "r_lq_open").append("name", "Liên Quân 5v5").append("gameId", "lien-quan")
+                .append("type", "VOICE").append("locked", false).append("hasPassword", false).append("capacity", 5);
+
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("community_channels")))
+                .thenReturn(List.of(pwRoom, openRoom));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("voice_room_members")))
+                .thenReturn(List.of(new Document("roomId", "r_lq_open")));
+
+        Document mate = new Document("id", "p_lq_1").append("username", "NULLSHIFT")
+                .append("game", "Liên Quân").append("rank", "Cao Thủ").append("timezone", "VN")
+                .append("roles", List.of("Jungle")).append("micAvailable", true).append("repScore", 9.8);
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("player_profiles")))
+                .thenReturn(List.of(mate));
+
+        Map<String, Object> result = service.matchmake(
+                new MatchmakingRequest("LQ", "Mid", "Cao Thủ", "VN", List.of("Jungle"), true),
+                "DemoPlayer"
+        );
+
+        assertEquals("lien-quan", result.get("game"));
+        assertEquals("r_lq_open", result.get("roomId"));
+        assertEquals("/voice-lounges?joinRoom=r_lq_open", result.get("voiceChannelUrl"));
+        assertEquals(2, result.get("matchedCount"));
+        assertEquals(5, result.get("maxPlayers"));
+        assertEquals(false, result.get("createdNewRoom"));
+
+        List<Map<String, Object>> matchedPlayers = (List<Map<String, Object>>) result.get("matchedPlayers");
+        assertEquals(1, matchedPlayers.size());
+        assertEquals("NULLSHIFT", matchedPlayers.get(0).get("username"));
+    }
+
+    @Test
+    void matchmakeAutoCreatesPublicRoomWithRealUserIdWhenNoneAvailable() {
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("community_channels")))
+                .thenReturn(List.of());
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("users")))
+                .thenReturn(new Document("_id", "user_ff_1").append("username", "DemoFF"));
+
+        Map<String, Object> result = service.matchmake(
+                new MatchmakingRequest("FF", "Rusher", "Heroic", "VN", List.of("Sniper"), true),
+                "DemoFF"
+        );
+
+        assertEquals("free-fire", result.get("game"));
+        assertEquals(true, result.get("createdNewRoom"));
+        assertEquals(1, result.get("matchedCount"));
+        assertEquals(5, result.get("maxPlayers"));
+
+        ArgumentCaptor<Document> roomCaptor = ArgumentCaptor.forClass(Document.class);
+        verify(mongoTemplate).insert(roomCaptor.capture(), eq("community_channels"));
+        assertEquals("user_ff_1", roomCaptor.getValue().getString("ownerId"));
+        assertEquals("Public", roomCaptor.getValue().getString("visibility"));
     }
 }

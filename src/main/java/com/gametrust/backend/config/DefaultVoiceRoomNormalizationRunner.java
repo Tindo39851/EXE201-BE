@@ -10,14 +10,11 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Component;
 
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 /**
  * Normalizes legacy default voice room titles ("Squad Room 1 / 2") to game-specific names
- * and repairs corrupted legacy sample player cards on startup even when {@code gametrust.seed.enabled=false}.
+ * and purges legacy seeded mock records on startup so production and demo databases only contain real user data.
  */
 @Component
 public class DefaultVoiceRoomNormalizationRunner implements CommandLineRunner {
@@ -27,8 +24,17 @@ public class DefaultVoiceRoomNormalizationRunner implements CommandLineRunner {
     private static final String PLAYER_PROFILES = "player_profiles";
     private static final List<String> LEGACY_DEFAULT_NAMES = List.of("Squad Room 1", "Squad Room 2");
     private static final List<String> SAMPLE_BOT_IDS = List.of("p1", "p2", "p3", "p4", "p5", "p6");
-    private static final Set<String> SUPPORTED_GAMES = Set.of(
-            "Valorant", "League of Legends", "Liên Quân", "Free Fire"
+    private static final List<String> SAMPLE_USERNAMES = List.of(
+            "AXIOM_V", "NULLSHIFT", "CR4WLER", "VECTOR_X", "GHOST_RIG", "KRYPT0N", "DARK_ECHO", "NEON_JADE"
+    );
+    private static final List<String> SAMPLE_POST_IDS = List.of("post_1", "post_2", "post_3", "post_4");
+    private static final List<String> SAMPLE_REPORT_IDS = List.of("#RPT_1041", "#RPT_1040", "#RPT_1039", "#RPT_1038");
+    private static final List<String> SAMPLE_REVIEW_IDS = List.of("rev_1", "rev_2", "rev_3");
+    private static final List<String> SAMPLE_TOURNAMENT_IDS = List.of("t1", "t2", "t3", "t4");
+    private static final List<String> SAMPLE_BRACKET_MATCH_IDS = List.of("m1", "m2", "m3", "m4");
+    private static final List<Integer> SAMPLE_CLAN_IDS = List.of(1, 2, 3, 4, 5, 6, 7, 8);
+    private static final List<String> SAMPLE_TRENDING_TAGS = List.of(
+            "#PhantomSyndicateWin", "#ClarkieMastery", "#NeonCircuitOpen", "#GameTrustSquads"
     );
 
     private final MongoTemplate mongoTemplate;
@@ -45,103 +51,69 @@ public class DefaultVoiceRoomNormalizationRunner implements CommandLineRunner {
             log.warn("Could not normalize legacy default voice rooms on startup: {}", ex.getMessage());
         }
         try {
-            normalizeLegacySamplePlayerProfiles();
-        } catch (Exception ex) {
-            log.warn("Could not normalize legacy sample player profiles on startup: {}", ex.getMessage());
-        }
-    }
-
-    public static Map<String, Document> canonicalSamplePlayerProfiles() {
-        Map<String, Document> map = new LinkedHashMap<>();
-        map.put("p1", new Document("id", "p1").append("initial", "A").append("username", "AXIOM_V")
-                .append("timezone", "TP. Hồ Chí Minh").append("game", "Valorant").append("rank", "Tỏa Sáng")
-                .append("status", "LFG").append("description", "Cần thêm 2 đồng đội leo rank tối nay, giao tiếp mic văn minh.")
-                .append("roles", List.of("IGL", "Controller")).append("secondaryGames", List.of("Free Fire"))
-                .append("repScore", 9.9).append("matches", 842).append("winRate", "62%").append("accentColor", "red")
-                .append("micAvailable", true).append("isRealUser", false));
-        map.put("p2", new Document("id", "p2").append("initial", "N").append("username", "NULLSHIFT")
-                .append("timezone", "Hà Nội").append("game", "Liên Quân").append("rank", "Thách Đấu")
-                .append("status", "LFG").append("description", "Top Rừng Thách Đấu, tìm đội 5 người đánh rank tối lịch sự.")
-                .append("roles", List.of("Đường Rừng", "Xạ Thủ")).append("secondaryGames", List.of("Valorant"))
-                .append("repScore", 9.8).append("matches", 1264).append("winRate", "67%").append("accentColor", "green")
-                .append("micAvailable", true).append("isRealUser", false));
-        map.put("p3", new Document("id", "p3").append("initial", "C").append("username", "CR4WLER")
-                .append("timezone", "Đà Nẵng").append("game", "League of Legends").append("rank", "Thách Đấu")
-                .append("status", "LFG").append("description", "Main Jungle tìm duo đường dưới tryhard, ưu tiên có mic.")
-                .append("roles", List.of("Jungle", "Mid")).append("secondaryGames", List.of("Liên Quân"))
-                .append("repScore", 9.7).append("matches", 621).append("winRate", "71%").append("accentColor", "yellow")
-                .append("micAvailable", true).append("isRealUser", false));
-        map.put("p4", new Document("id", "p4").append("initial", "V").append("username", "VECTOR_X")
-                .append("timezone", "Bình Dương").append("game", "Free Fire").append("rank", "Huyền Thoại")
-                .append("status", "LFG").append("description", "Chuyên Tử Chiến & Sinh Tồn săn Booyah cùng team ăn ý.")
-                .append("roles", List.of("Rusher", "Sniper")).append("secondaryGames", List.of("Liên Quân"))
-                .append("repScore", 9.6).append("matches", 734).append("winRate", "68%").append("accentColor", "purple")
-                .append("micAvailable", true).append("isRealUser", false));
-        map.put("p5", new Document("id", "p5").append("initial", "G").append("username", "GHOST_RIG")
-                .append("timezone", "Hải Phòng").append("game", "Liên Quân").append("rank", "Chiến Tướng")
-                .append("status", "LFG").append("description", "Chơi ổn định đường Tà Thần & Trợ Thủ, không toxic.")
-                .append("roles", List.of("Đường Tà Thần", "Trợ Thủ")).append("secondaryGames", List.of("Free Fire"))
-                .append("repScore", 9.5).append("matches", 536).append("winRate", "62%").append("accentColor", "orange")
-                .append("micAvailable", true).append("isRealUser", false));
-        map.put("p6", new Document("id", "p6").append("initial", "K").append("username", "KRYPT0N")
-                .append("timezone", "Cần Thơ").append("game", "Valorant").append("rank", "Bất Tử")
-                .append("status", "LFG").append("description", "Duelist tìm IGL & Controller leo rank Bất Tử.")
-                .append("roles", List.of("Duelist", "Flex")).append("secondaryGames", List.of("League of Legends"))
-                .append("repScore", 9.4).append("matches", 402).append("winRate", "54%").append("accentColor", "cyan")
-                .append("micAvailable", true).append("isRealUser", false));
-        return map;
-    }
-
-    public int normalizeLegacySamplePlayerProfiles() {
-        Query query = Query.query(new Criteria().andOperator(
-                Criteria.where("id").in(SAMPLE_BOT_IDS),
-                new Criteria().orOperator(
-                        Criteria.where("userId").exists(false),
-                        Criteria.where("userId").is(null)
-                )
-        ));
-        List<Document> sampleDocs = mongoTemplate.find(query, Document.class, PLAYER_PROFILES);
-        Map<String, Document> canonical = canonicalSamplePlayerProfiles();
-        int updated = 0;
-
-        for (Document doc : sampleDocs) {
-            String id = doc.getString("id");
-            if (id == null) continue;
-            Document target = canonical.get(id);
-            if (target == null) continue;
-
-            String game = doc.getString("game");
-            String desc = doc.getString("description");
-            String rank = doc.getString("rank");
-            String lowerDesc = desc == null ? "" : desc.toLowerCase();
-
-            boolean unsupportedGame = game == null || !SUPPORTED_GAMES.contains(game);
-            boolean looksCorrupted = lowerDesc.contains("<img")
-                    || lowerDesc.contains("<script")
-                    || lowerDesc.contains("themadfessor")
-                    || ("p1".equals(id) && "Chưa xếp hạng".equals(rank));
-
-            if (!unsupportedGame && !looksCorrupted) {
-                continue;
+            long removed = purgeLegacyMockData();
+            if (removed > 0) {
+                log.info("Purged {} legacy seeded mock record(s) from MongoDB on startup", removed);
             }
-
-            Update repair = new Update()
-                    .set("username", target.getString("username"))
-                    .set("initial", target.getString("initial"))
-                    .set("timezone", target.getString("timezone"))
-                    .set("region", target.getString("timezone"))
-                    .set("game", target.getString("game"))
-                    .set("rank", target.getString("rank"))
-                    .set("status", target.getString("status"))
-                    .set("description", target.getString("description"))
-                    .set("roles", target.get("roles"))
-                    .set("secondaryGames", target.get("secondaryGames"))
-                    .set("accentColor", target.getString("accentColor"))
-                    .set("isRealUser", false);
-            mongoTemplate.updateFirst(Query.query(Criteria.where("id").is(id)), repair, PLAYER_PROFILES);
-            updated++;
+        } catch (Exception ex) {
+            log.warn("Could not purge legacy mock records on startup: {}", ex.getMessage());
         }
-        return updated;
+    }
+
+    /**
+     * Deletes legacy seeded sample documents (bots, sample posts, sample clans/tournaments, static mock metrics)
+     * while preserving real user accounts, user-created profiles/posts/clans/tournaments, and default community channels.
+     */
+    public long purgeLegacyMockData() {
+        long removed = 0;
+
+        removed += removeMatching(
+                Query.query(new Criteria().orOperator(
+                        Criteria.where("id").in(SAMPLE_BOT_IDS),
+                        new Criteria().andOperator(
+                                Criteria.where("isRealUser").is(false),
+                                new Criteria().orOperator(
+                                        Criteria.where("userId").exists(false),
+                                        Criteria.where("userId").is(null)
+                                )
+                        )
+                )),
+                PLAYER_PROFILES
+        );
+
+        removed += removeMatching(
+                Query.query(new Criteria().andOperator(
+                        Criteria.where("id").in(SAMPLE_POST_IDS),
+                        new Criteria().orOperator(
+                                Criteria.where("authorId").exists(false),
+                                Criteria.where("authorId").is(null)
+                        )
+                )),
+                "social_posts"
+        );
+
+        removed += removeMatching(Query.query(Criteria.where("username").in(SAMPLE_USERNAMES)), "online_players");
+        removed += removeMatching(Query.query(Criteria.where("tag").in(SAMPLE_TRENDING_TAGS)), "trending_tags");
+        removed += removeMatching(Query.query(Criteria.where("id").in(SAMPLE_REPORT_IDS)), "reputation_reports");
+        removed += removeMatching(Query.query(Criteria.where("id").in(SAMPLE_REVIEW_IDS)), "reputation_reviews");
+        removed += removeMatching(Query.query(Criteria.where("name").in(SAMPLE_USERNAMES)), "top_rep_players");
+        removed += removeMatching(Query.query(Criteria.where("id").in(SAMPLE_TOURNAMENT_IDS)), "tournaments");
+        removed += removeMatching(
+                Query.query(new Criteria().andOperator(
+                        Criteria.where("tournamentId").is("t1"),
+                        Criteria.where("id").in(SAMPLE_BRACKET_MATCH_IDS)
+                )),
+                "tournament_brackets"
+        );
+        removed += removeMatching(Query.query(Criteria.where("id").in(SAMPLE_CLAN_IDS)), "clans");
+        removed += removeMatching(Query.query(Criteria.where("id").is("platform")), "reputation_metrics");
+
+        return removed;
+    }
+
+    private long removeMatching(Query query, String collectionName) {
+        var result = mongoTemplate.remove(query, collectionName);
+        return result != null ? result.getDeletedCount() : 0L;
     }
 
     public int normalizeDefaultVoiceRooms() {

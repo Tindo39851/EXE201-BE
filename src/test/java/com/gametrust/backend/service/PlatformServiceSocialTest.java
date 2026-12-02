@@ -292,4 +292,57 @@ class PlatformServiceSocialTest {
         );
         assertEquals("PLAYER", fallbackReport.get("targetType"));
     }
+
+    @Test
+    void getMetrics_ComputesLiveValuesAndZeroFallback() {
+        when(mongoTemplate.findAll(Document.class, "users")).thenReturn(List.of());
+        when(mongoTemplate.findAll(Document.class, "voice_room_members")).thenReturn(List.of());
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("player_profiles"))).thenReturn(List.of());
+        when(mongoTemplate.findAll(Document.class, "reputation_reports")).thenReturn(List.of());
+        when(mongoTemplate.findAll(Document.class, "reputation_reviews")).thenReturn(List.of());
+
+        Map<String, Object> emptyMetrics = platformService.getMetrics();
+        assertEquals(0.0, emptyMetrics.get("avgRepScore"));
+        assertEquals(0L, emptyMetrics.get("squadsFormed"));
+        assertEquals(0L, emptyMetrics.get("activeNow"));
+        assertEquals(0.0, emptyMetrics.get("toxicityRate"));
+        assertEquals(0, emptyMetrics.get("totalReviews"));
+
+        when(mongoTemplate.findAll(Document.class, "users")).thenReturn(List.of(
+                new Document("_id", "u1").append("username", "demo").append("reputationScore", 95),
+                new Document("_id", "u2").append("username", "tin").append("reputationScore", 85)
+        ));
+        when(mongoTemplate.count(any(Query.class), eq("player_invites"))).thenReturn(3L);
+        when(mongoTemplate.count(any(Query.class), eq("community_channels"))).thenReturn(2L);
+        when(mongoTemplate.findAll(Document.class, "reputation_reviews")).thenReturn(List.of(
+                new Document("id", "r1").append("stars", 5),
+                new Document("id", "r2").append("stars", 3)
+        ));
+
+        Map<String, Object> liveMetrics = platformService.getMetrics();
+        assertEquals(9.0, liveMetrics.get("avgRepScore"));
+        assertEquals(5L, liveMetrics.get("squadsFormed"));
+        assertEquals(2, liveMetrics.get("totalReviews"));
+        @SuppressWarnings("unchecked")
+        Map<String, Long> starCounts = (Map<String, Long>) liveMetrics.get("starCounts");
+        assertEquals(1L, starCounts.get("5"));
+        assertEquals(1L, starCounts.get("3"));
+    }
+
+    @Test
+    void getTopPlayers_RanksRealUsersWithProfileInfo() {
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users"))).thenReturn(List.of(
+                new Document("_id", "u1").append("username", "demo").append("reputationScore", 98)
+        ));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("player_profiles"))).thenReturn(List.of(
+                new Document("userId", "u1").append("game", "Valorant").append("rank", "Kim Cương")
+        ));
+
+        List<Map<String, Object>> top = platformService.getTopPlayers();
+        assertEquals(1, top.size());
+        assertEquals("demo", top.get(0).get("name"));
+        assertEquals("Valorant", top.get(0).get("game"));
+        assertEquals("Kim Cương", top.get(0).get("tier"));
+        assertEquals("9.8", top.get(0).get("rep"));
+    }
 }

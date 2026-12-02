@@ -127,6 +127,14 @@ public class CommunityService {
         List<Document> rooms = mongoTemplate.find(query, Document.class, CHANNELS);
         List<Map<String, Object>> recommendations = new ArrayList<>();
         for (Document room : rooms) {
+            if (Boolean.TRUE.equals(room.getBoolean("hasPassword"))
+                    || (room.getString("passwordHash") != null && !room.getString("passwordHash").isBlank())) {
+                continue;
+            }
+            String visibility = room.getString("visibility");
+            if ("Private".equalsIgnoreCase(visibility) || "Clan Only".equalsIgnoreCase(visibility)) {
+                continue;
+            }
             String roomId = room.getString("id");
             if (roomId == null || room.getString("gameId") == null) continue;
             int capacity = room.getInteger("capacity", 10);
