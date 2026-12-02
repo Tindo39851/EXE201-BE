@@ -14,6 +14,7 @@ public class UserResponse {
     private Role role;
     private int reputationScore;
     private String avatarUrl;
+    private String avatarDecoration;
     private boolean active = true;
     private Instant createdAt;
     private Double walletBalance;
@@ -52,6 +53,7 @@ public class UserResponse {
                 user.getWalletBalance()
         );
         boolean activePremium = user.hasActivePremium();
+        response.setAvatarDecoration(user.getAvatarDecoration());
         response.setPremium(activePremium);
         response.setPremiumTier(activePremium ? user.getPremiumTier() : null);
         response.setPremiumExpiresAt(user.getPremiumExpiresAt());
@@ -104,6 +106,14 @@ public class UserResponse {
 
     public void setAvatarUrl(String avatarUrl) {
         this.avatarUrl = avatarUrl;
+    }
+
+    public String getAvatarDecoration() {
+        return avatarDecoration;
+    }
+
+    public void setAvatarDecoration(String avatarDecoration) {
+        this.avatarDecoration = avatarDecoration;
     }
 
     public Instant getCreatedAt() {

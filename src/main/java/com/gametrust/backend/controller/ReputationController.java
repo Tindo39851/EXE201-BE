@@ -5,6 +5,7 @@ import com.gametrust.backend.dto.platform.PlatformRequests.CreateReportRequest;
 import com.gametrust.backend.dto.platform.PlatformRequests.CreateReviewRequest;
 import com.gametrust.backend.service.PlatformService;
 import jakarta.validation.Valid;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -43,6 +44,14 @@ public class ReputationController {
     @GetMapping("/top-players")
     public ApiResponse<List<Map<String, Object>>> topPlayers() {
         return ApiResponse.success(service.getTopPlayers());
+    }
+
+    @GetMapping("/me")
+    public ApiResponse<Map<String, Object>> myReputation(@AuthenticationPrincipal UserDetails user) {
+        if (user == null) {
+            throw new AccessDeniedException("Vui lòng đăng nhập để xem uy tín cá nhân");
+        }
+        return ApiResponse.success(service.getMyReputation(user.getUsername()));
     }
 
     @PostMapping("/reviews")

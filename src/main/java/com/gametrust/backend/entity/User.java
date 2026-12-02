@@ -34,6 +34,9 @@ public class User {
     @Field("avatarUrl")
     private String avatarUrl;
 
+    @Field("avatarDecoration")
+    private String avatarDecoration;
+
     @Field("isPremium")
     private boolean isPremium = false;
 
@@ -137,6 +140,14 @@ public class User {
 
     public void setAvatarUrl(String avatarUrl) {
         this.avatarUrl = avatarUrl;
+    }
+
+    public String getAvatarDecoration() {
+        return avatarDecoration;
+    }
+
+    public void setAvatarDecoration(String avatarDecoration) {
+        this.avatarDecoration = avatarDecoration;
     }
 
     public boolean isPremium() {

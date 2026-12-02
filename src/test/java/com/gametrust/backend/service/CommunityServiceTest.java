@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -188,6 +189,18 @@ class CommunityServiceTest {
 
         List<Map<String, Object>> ownerMessages = service.getMessages("room-1", null, 50, owner);
         assertTrue(ownerMessages.isEmpty());
+    }
+
+    @Test
+    void sendMessage_BlocksProfanityAndLogsAutoModerationReport() {
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("community_channels")))
+                .thenReturn(voiceRoom(false, null));
+
+        assertThrows(BadRequestException.class,
+                () -> service.sendMessage("room-1", new SendMessageRequest("Cút đi đồ óc chó"), member));
+
+        verify(mongoTemplate, never()).insert(any(Document.class), eq("channel_messages"));
+        verify(mongoTemplate).insert(any(Map.class), eq("reputation_reports"));
     }
 
     private Document voiceRoom(boolean locked, String rawPassword) {

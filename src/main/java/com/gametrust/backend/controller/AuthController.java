@@ -170,12 +170,41 @@ public class AuthController {
 
     @PutMapping("/profile")
     @SecurityRequirement(name = "bearerAuth")
-    @Operation(summary = "Update gamer profile avatar", description = "Updates avatarUrl or profile info for current authenticated user")
+    @Operation(summary = "Update gamer profile avatar", description = "Updates avatarUrl, avatarDecoration, or resets avatar for current authenticated user")
     public ResponseEntity<ApiResponse<UserResponse>> updateProfile(
-            @RequestBody Map<String, String> body,
+            @RequestBody(required = false) Map<String, Object> body,
             @AuthenticationPrincipal UserDetails userDetails) {
-        String avatarUrl = body != null ? body.get("avatarUrl") : null;
-        UserResponse response = authService.updateProfile(userDetails.getUsername(), avatarUrl);
+        String avatarUrl = null;
+        String avatarDecoration = null;
+        boolean clearAvatar = false;
+        if (body != null) {
+            Object rawAvatar = body.get("avatarUrl");
+            if (rawAvatar != null) {
+                avatarUrl = String.valueOf(rawAvatar);
+            } else if (body.containsKey("avatarUrl")) {
+                clearAvatar = true;
+            }
+            Object rawDeco = body.get("avatarDecoration");
+            if (rawDeco != null) {
+                avatarDecoration = String.valueOf(rawDeco);
+            }
+            Object rawRemove = body.get("removeAvatar");
+            if (Boolean.TRUE.equals(rawRemove) || "true".equalsIgnoreCase(String.valueOf(rawRemove))) {
+                clearAvatar = true;
+            }
+        }
+        UserResponse response = authService.updateProfile(
+                userDetails.getUsername(), avatarUrl, avatarDecoration, clearAvatar);
         return ResponseEntity.ok(ApiResponse.success("Profile updated successfully", response));
+    }
+
+    @PostMapping("/change-password")
+    @SecurityRequirement(name = "bearerAuth")
+    @Operation(summary = "Change password", description = "Verifies current password, updates password, and revokes all active refresh tokens")
+    public ResponseEntity<ApiResponse<Void>> changePassword(
+            @Valid @RequestBody ChangePasswordRequest request,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        authService.changePassword(userDetails.getUsername(), request);
+        return ResponseEntity.ok(ApiResponse.success("Đổi mật khẩu thành công. Các phiên đăng nhập khác đã được thu hồi.", null));
     }
 }

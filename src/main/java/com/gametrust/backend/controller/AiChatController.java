@@ -40,7 +40,7 @@ public class AiChatController {
     @GetMapping("/status")
     public ApiResponse<Map<String, Object>> status(@AuthenticationPrincipal UserPrincipal user) {
         premiumAccessService.requireAiAccess(user);
-        return ApiResponse.success(chatService.status());
+        return ApiResponse.success(chatService.status(user));
     }
 
     @PostMapping("/chat")
@@ -48,7 +48,7 @@ public class AiChatController {
             @AuthenticationPrincipal UserPrincipal user,
             @Valid @RequestBody AiChatRequest request) {
         premiumAccessService.requireAiAccess(user);
-        return ApiResponse.success("AI response created", chatService.chat(request));
+        return ApiResponse.success("AI response created", chatService.chat(request, user));
     }
 
     @PreAuthorize("isAuthenticated()")

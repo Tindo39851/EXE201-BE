@@ -16,6 +16,8 @@ public interface AuthService {
 
     UserResponse updateProfile(String username, String avatarUrl);
 
+    UserResponse updateProfile(String username, String avatarUrl, String avatarDecoration, boolean clearAvatar);
+
     void sendRegistrationOtp(SendOtpRequest request);
 
     AuthResponse verifyAndRegister(VerifyOtpRegisterRequest request);
@@ -23,4 +25,6 @@ public interface AuthService {
     void sendPasswordResetOtp(ForgotPasswordRequest request);
 
     void resetPassword(ResetPasswordRequest request);
+
+    void changePassword(String username, ChangePasswordRequest request);
 }

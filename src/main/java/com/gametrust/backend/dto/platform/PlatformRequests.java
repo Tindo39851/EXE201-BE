@@ -45,7 +45,11 @@ public final class PlatformRequests {
     public record CreateReportRequest(
             @NotBlank String user,
             @NotBlank String type,
-            String reason) {
+            String reason,
+            @Size(max = 32) String targetType) {
+        public CreateReportRequest(String user, String type, String reason) {
+            this(user, type, reason, "PLAYER");
+        }
     }
 
     public record UpdateSquadProfileRequest(
@@ -55,6 +59,14 @@ public final class PlatformRequests {
             String region,
             Boolean micAvailable,
             String bio,
-            Boolean lookingForSquad) {
+            Boolean lookingForSquad,
+            List<String> secondaryGames) {
+    }
+
+    public record CreateFeedbackRequest(
+            @NotBlank(message = "Vui lòng chọn phân loại góp ý") @Size(max = 32) String category,
+            @NotBlank(message = "Vui lòng nhập tiêu đề") @Size(min = 3, max = 140, message = "Tiêu đề từ 3 đến 140 ký tự") String title,
+            @NotBlank(message = "Vui lòng nhập nội dung chi tiết") @Size(min = 10, max = 2000, message = "Nội dung từ 10 đến 2000 ký tự") String description,
+            @Size(max = 200) String pageUrl) {
     }
 }

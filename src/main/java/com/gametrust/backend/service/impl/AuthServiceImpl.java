@@ -20,14 +20,34 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.security.SecureRandom;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Service
 public class AuthServiceImpl implements AuthService {
 
     private static final SecureRandom OTP_RANDOM = new SecureRandom();
+    private static final int MAX_AVATAR_IMAGE_BYTES = 204_800;
+    private static final Pattern AVATAR_IMAGE_DATA_URL = Pattern.compile(
+            "^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\\r\\n]+)$",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Set<String> ALLOWED_AVATAR_PRESETS = Set.of(
+            "bg-gt-cyan/20 border-gt-cyan text-gt-cyan",
+            "bg-gt-magenta/20 border-gt-magenta text-gt-magenta",
+            "bg-gt-yellow/20 border-gt-yellow text-gt-yellow",
+            "bg-gt-green/20 border-gt-green text-gt-green",
+            "bg-gt-purple/20 border-gt-purple text-gt-purple"
+    );
+    private static final Set<String> ALLOWED_AVATAR_DECORATIONS = Set.of(
+            "none", "cyan-glow", "gold-crown", "magenta-pulse",
+            "emerald-shield", "violet-prism", "crimson-blade"
+    );
 
     private final UserRepository userRepository;
     private final RefreshTokenRepository refreshTokenRepository;
@@ -144,24 +164,111 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     public UserResponse updateProfile(String username, String avatarUrl) {
+        return updateProfile(username, avatarUrl, null, false);
+    }
+
+    @Override
+    public UserResponse updateProfile(String username, String avatarUrl, String avatarDecoration, boolean clearAvatar) {
         User user = userRepository.findByUsername(username)
                 .or(() -> userRepository.findByEmail(username))
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
-        if (avatarUrl != null && !avatarUrl.isBlank()) {
-            String cleanAvatar = avatarUrl.trim();
+        org.springframework.data.mongodb.core.query.Update update = new org.springframework.data.mongodb.core.query.Update();
+        boolean changed = false;
+
+        if (clearAvatar) {
+            update.unset("avatarUrl");
+            user.setAvatarUrl(null);
+            changed = true;
+        } else if (avatarUrl != null) {
+            String trimmed = avatarUrl.trim();
+            if (trimmed.isEmpty()) {
+                update.unset("avatarUrl");
+                user.setAvatarUrl(null);
+                changed = true;
+            } else {
+                String sanitized = sanitizeAvatarUrl(trimmed);
+                update.set("avatarUrl", sanitized);
+                user.setAvatarUrl(sanitized);
+                changed = true;
+            }
+        }
+
+        if (avatarDecoration != null) {
+            String cleanDeco = avatarDecoration.trim().toLowerCase();
+            if (cleanDeco.isEmpty() || "none".equals(cleanDeco)) {
+                update.unset("avatarDecoration");
+                user.setAvatarDecoration(null);
+                changed = true;
+            } else if (!ALLOWED_AVATAR_DECORATIONS.contains(cleanDeco)) {
+                throw new BadRequestException("Khung viền ảnh đại diện không hợp lệ.");
+            } else {
+                update.set("avatarDecoration", cleanDeco);
+                user.setAvatarDecoration(cleanDeco);
+                changed = true;
+            }
+        }
+
+        if (changed) {
+            update.set("updatedAt", Instant.now());
             mongoTemplate.updateFirst(
                     org.springframework.data.mongodb.core.query.Query.query(
                             org.springframework.data.mongodb.core.query.Criteria.where("id").is(user.getId())),
-                    new org.springframework.data.mongodb.core.query.Update()
-                            .set("avatarUrl", cleanAvatar)
-                            .set("updatedAt", Instant.now()),
+                    update,
                     User.class
             );
-            user.setAvatarUrl(cleanAvatar);
             user.touch();
         }
         return UserResponse.fromUser(user);
+    }
+
+    private String sanitizeAvatarUrl(String trimmed) {
+        if (ALLOWED_AVATAR_PRESETS.contains(trimmed)) {
+            return trimmed;
+        }
+        Matcher matcher = AVATAR_IMAGE_DATA_URL.matcher(trimmed);
+        if (!matcher.matches()) {
+            throw new BadRequestException("Ảnh đại diện không hợp lệ (chỉ hỗ trợ PNG, JPG, WEBP, GIF hoặc màu khung mặc định).");
+        }
+        String base64Part = matcher.group(2);
+        byte[] decoded;
+        try {
+            decoded = Base64.getMimeDecoder().decode(base64Part);
+        } catch (IllegalArgumentException ex) {
+            throw new BadRequestException("Dữ liệu ảnh đại diện base64 không hợp lệ.");
+        }
+        if (decoded.length == 0 || decoded.length > MAX_AVATAR_IMAGE_BYTES) {
+            throw new BadRequestException("Ảnh đại diện vượt quá giới hạn 200KB.");
+        }
+        return trimmed;
+    }
+
+    @Override
+    public void changePassword(String username, ChangePasswordRequest request) {
+        User user = userRepository.findByUsername(username)
+                .or(() -> userRepository.findByEmail(username))
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+
+        if (!passwordEncoder.matches(request.getCurrentPassword(), user.getPassword())) {
+            throw new BadRequestException("Mật khẩu hiện tại không chính xác.");
+        }
+        if (passwordEncoder.matches(request.getNewPassword(), user.getPassword())) {
+            throw new BadRequestException("Mật khẩu mới phải khác mật khẩu hiện tại.");
+        }
+
+        String encoded = passwordEncoder.encode(request.getNewPassword());
+        Instant now = Instant.now();
+        mongoTemplate.updateFirst(
+                org.springframework.data.mongodb.core.query.Query.query(
+                        org.springframework.data.mongodb.core.query.Criteria.where("id").is(user.getId())),
+                new org.springframework.data.mongodb.core.query.Update()
+                        .set("password", encoded)
+                        .set("updatedAt", now),
+                User.class
+        );
+        user.setPassword(encoded);
+        user.touch();
+        refreshTokenRepository.deleteAllByUserId(user.getId());
     }
 
     private AuthResponse generateAuthResponse(User user) {

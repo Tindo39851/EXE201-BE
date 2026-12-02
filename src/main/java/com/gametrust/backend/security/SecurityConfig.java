@@ -87,7 +87,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET,
                                 "/api/squads/me/**",
                                 "/api/squads/invites/**",
-                                "/api/tournaments/my"
+                                "/api/tournaments/my",
+                                "/api/reputation/me"
                         ).authenticated()
                         .requestMatchers(HttpMethod.GET,
                                 "/api/squads/players",

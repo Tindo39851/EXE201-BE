@@ -9,6 +9,7 @@ import com.gametrust.backend.exception.BadRequestException;
 import com.gametrust.backend.exception.ResourceNotFoundException;
 import com.gametrust.backend.security.UserPrincipal;
 import org.bson.Document;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -56,11 +57,23 @@ public class CommunityService {
 
     private final MongoTemplate mongoTemplate;
     private final LiveKitRoomAdminService liveKitRoomAdminService;
+    private final ContentModerationService contentModerationService;
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
-    public CommunityService(MongoTemplate mongoTemplate, LiveKitRoomAdminService liveKitRoomAdminService) {
+    @Autowired
+    public CommunityService(
+            MongoTemplate mongoTemplate,
+            LiveKitRoomAdminService liveKitRoomAdminService,
+            ContentModerationService contentModerationService) {
         this.mongoTemplate = mongoTemplate;
         this.liveKitRoomAdminService = liveKitRoomAdminService;
+        this.contentModerationService = contentModerationService != null
+                ? contentModerationService
+                : new ContentModerationService(mongoTemplate);
+    }
+
+    public CommunityService(MongoTemplate mongoTemplate, LiveKitRoomAdminService liveKitRoomAdminService) {
+        this(mongoTemplate, liveKitRoomAdminService, new ContentModerationService(mongoTemplate));
     }
 
     public List<Map<String, Object>> getGames() {
@@ -235,6 +248,9 @@ public class CommunityService {
         if (content.isEmpty() && imageUrl == null) {
             throw new BadRequestException("Vui lòng nhập nội dung hoặc chọn ảnh để gửi");
         }
+        if (!content.isEmpty()) {
+            contentModerationService.enforceCleanContent(content, user.getUsername(), "CHAT_MESSAGE", "Chat phòng Voice");
+        }
         Instant now = Instant.now();
         Document message = new Document()
                 .append("id", "msg_" + shortId())
@@ -279,6 +295,7 @@ public class CommunityService {
         }
         Instant editedAt = Instant.now();
         String content = request.content().trim();
+        contentModerationService.enforceCleanContent(content, user.getUsername(), "CHAT_MESSAGE", "Sửa tin nhắn phòng Voice");
         mongoTemplate.updateFirst(Query.query(Criteria.where("id").is(messageId)),
                 new Update().set("content", content).set("editedAt", editedAt), MESSAGES);
         message.put("content", content);

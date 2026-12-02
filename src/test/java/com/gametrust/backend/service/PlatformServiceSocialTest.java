@@ -1,7 +1,10 @@
 package com.gametrust.backend.service;
 
 import com.gametrust.backend.config.OpenAiProperties;
+import com.gametrust.backend.dto.platform.PlatformRequests.CreateFeedbackRequest;
 import com.gametrust.backend.dto.platform.PlatformRequests.CreatePostRequest;
+import com.gametrust.backend.dto.platform.PlatformRequests.CreateReportRequest;
+import com.gametrust.backend.exception.BadRequestException;
 import org.bson.Document;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -196,5 +199,97 @@ class PlatformServiceSocialTest {
         assertNotNull(created.get("createdAt"));
         assertFalse(created.containsKey("_id"));
         verify(socialFeedEvents).publish("COMMENT_CREATED", "post_1");
+    }
+
+    @Test
+    void getPostsAndComments_BatchHydrateUserAvatarsWithoutNPlusOne() {
+        Document post1 = new Document("id", "post_a").append("username", "UserOne").append("content", "hi");
+        Document post2 = new Document("id", "post_b").append("username", "UserTwo").append("content", "yo");
+        Document post3 = new Document("id", "post_c").append("username", "UserOne").append("content", "gg");
+
+        Document u1 = new Document("username", "UserOne")
+                .append("avatarUrl", "data:image/png;base64,AQID")
+                .append("avatarDecoration", "gold-crown");
+        Document u2 = new Document("username", "UserTwo")
+                .append("avatarUrl", "bg-gt-cyan/20 border-gt-cyan text-gt-cyan");
+
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("social_posts")))
+                .thenReturn(List.of(post1, post2, post3));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("social_post_likes")))
+                .thenReturn(List.of());
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("social_post_comments")))
+                .thenReturn(List.of());
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users")))
+                .thenReturn(List.of(u1, u2));
+
+        List<Map<String, Object>> posts = platformService.getPosts("ALL", "u1");
+        assertEquals(3, posts.size());
+        assertEquals("data:image/png;base64,AQID", posts.get(0).get("avatarUrl"));
+        assertEquals("gold-crown", posts.get(0).get("avatarDecoration"));
+        assertEquals("bg-gt-cyan/20 border-gt-cyan text-gt-cyan", posts.get(1).get("avatarUrl"));
+        assertEquals("data:image/png;base64,AQID", posts.get(2).get("avatarUrl"));
+
+        verify(mongoTemplate, times(1)).find(any(Query.class), eq(Document.class), eq("users"));
+    }
+
+    @Test
+    void feedback_CreateListAndUpdateStatus_WorksAndRejectsInvalidStatus() {
+        CreateFeedbackRequest req = new CreateFeedbackRequest(
+                "bug",
+                "Lỗi nút mời đội",
+                "Khi bấm mời đội lần 2 cần thông báo rõ ràng hơn.",
+                "/squad-finder"
+        );
+        Map<String, Object> created = platformService.createFeedback(req, "tin", "u1");
+
+        assertTrue(String.valueOf(created.get("id")).startsWith("FB-"));
+        assertEquals("BUG", created.get("category"));
+        assertEquals("OPEN", created.get("status"));
+        assertEquals("tin", created.get("username"));
+        assertEquals("/squad-finder", created.get("pageUrl"));
+        verify(mongoTemplate).insert(any(Document.class), eq("user_feedback"));
+
+        Document stored = new Document("id", "FB-12345678")
+                .append("username", "tin")
+                .append("category", "BUG")
+                .append("title", "Lỗi nút mời đội")
+                .append("status", "OPEN")
+                .append("createdAt", Date.from(Instant.now()));
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("user_feedback")))
+                .thenReturn(stored);
+
+        Map<String, Object> updated = platformService.updateFeedbackStatus("FB-12345678", "resolved");
+        assertEquals("RESOLVED", updated.get("status"));
+
+        assertThrows(BadRequestException.class,
+                () -> platformService.updateFeedbackStatus("FB-12345678", "INVALID_STATE"));
+    }
+
+    @Test
+    void createPost_BlocksProfanityAndLogsAutoModerationReport() {
+        CreatePostRequest req = new CreatePostRequest("Chơi như thằng chó dmm", "LFG", "Valorant");
+
+        assertThrows(BadRequestException.class,
+                () -> platformService.createPost(req, "toxicPoster", "u99"));
+
+        verify(mongoTemplate, never()).insert(any(Map.class), eq("social_posts"));
+        verify(mongoTemplate).insert(any(Map.class), eq("reputation_reports"));
+    }
+
+    @Test
+    void createReport_NormalizesTargetTypeAndSetsUserReportSource() {
+        Map<String, Object> clanReport = platformService.createReport(
+                new CreateReportRequest("bad_clan", "TOS_VIOLATION", "Quảng cáo lừa đảo nạp lậu", "clan"),
+                "reporterOne"
+        );
+        assertEquals("CLAN", clanReport.get("targetType"));
+        assertEquals("USER_REPORT", clanReport.get("source"));
+        assertEquals("red", clanReport.get("badgeColor"));
+
+        Map<String, Object> fallbackReport = platformService.createReport(
+                new CreateReportRequest("some_player", "AFK", "Thoát trận giữa chừng", "UNKNOWN_TARGET"),
+                "reporterOne"
+        );
+        assertEquals("PLAYER", fallbackReport.get("targetType"));
     }
 }

@@ -79,13 +79,8 @@ public class DatabaseSeeder implements CommandLineRunner {
     }
 
     private void seedPlayers() {
-        insertIfEmpty("player_profiles", List.of(
-                d("id", "p1", "initial", "A", "username", "AXIOM_V", "timezone", "PST", "game", "Valorant", "rank", "Radiant", "status", "LFG", "description", "Ex semi-pro IGL looking for 2 more for ranked grind. No excuses, all comms.", "roles", List.of("IGL", "Controller"), "repScore", 9.9, "matches", 842, "winRate", "62%", "accentColor", "red", "micAvailable", true),
-                d("id", "p2", "initial", "N", "username", "NULLSHIFT", "timezone", "W", "game", "CS2", "rank", "Global Elite", "status", "LFG", "description", "3k+ hours GE. Looking for a structured 5 stack.", "roles", List.of("AWPer", "Entry"), "repScore", 9.8, "matches", 1264, "winRate", "57%", "accentColor", "green", "micAvailable", true),
-                d("id", "p3", "initial", "C", "username", "CR4WLER", "timezone", "EST", "game", "League of Legends", "rank", "Challenger", "status", "LFG", "description", "KR Challenger jungler. ADC duo preferred - must be Diamond+.", "roles", List.of("Jungle", "Mid"), "repScore", 9.7, "matches", 621, "winRate", "71%", "accentColor", "yellow", "micAvailable", true),
-                d("id", "p4", "initial", "V", "username", "VECTOR_X", "timezone", "PT", "game", "Apex Legends", "rank", "Predator", "status", "LFG", "description", "Masters to Pred every season. Need a 3rd for ranked splits.", "roles", List.of("Fragger", "IGL"), "repScore", 9.6, "matches", 734, "winRate", "68%", "accentColor", "purple", "micAvailable", true),
-                d("id", "p5", "initial", "G", "username", "GHOST_RIG", "timezone", "-", "game", "Overwatch 2", "rank", "Top 500", "status", "LFG", "description", "T500 tank main looking for a chill but focused squad.", "roles", List.of("Tank", "Flex"), "repScore", 9.5, "matches", 536, "winRate", "58%", "accentColor", "orange", "micAvailable", true),
-                d("id", "p6", "initial", "K", "username", "KRYPT0N", "timezone", "-", "game", "Valorant", "rank", "Immortal 1", "status", "LFG", "description", "Duelist grinding to Radiant. Need IGL and controller.", "roles", List.of("Duelist", "Flex"), "repScore", 9.4, "matches", 402, "winRate", "54%", "accentColor", "cyan", "micAvailable", true)
+        insertIfEmpty("player_profiles", List.copyOf(
+                DefaultVoiceRoomNormalizationRunner.canonicalSamplePlayerProfiles().values()
         ));
     }
 
@@ -190,11 +185,13 @@ public class DatabaseSeeder implements CommandLineRunner {
                         "game_hubs"
                 );
             }
-            String[] voiceRoom1 = defaultVoiceRoomConfig(gameId, 1);
-            String[] voiceRoom2 = defaultVoiceRoomConfig(gameId, 2);
+            DefaultVoiceRoomNormalizationRunner.DefaultVoiceRoomSpec voiceRoom1 =
+                    DefaultVoiceRoomNormalizationRunner.defaultVoiceRoomSpec(gameId, 1);
+            DefaultVoiceRoomNormalizationRunner.DefaultVoiceRoomSpec voiceRoom2 =
+                    DefaultVoiceRoomNormalizationRunner.defaultVoiceRoomSpec(gameId, 2);
             seedDefaultChannel(gameId + "_general", gameId, "general", "general", "TEXT", adminId, 1, null, null);
-            seedDefaultChannel(gameId + "_voice_1", gameId, voiceRoom1[0], "squad-room-1", "VOICE", adminId, 2, 10, voiceRoom1[1]);
-            seedDefaultChannel(gameId + "_voice_2", gameId, voiceRoom2[0], "squad-room-2", "VOICE", adminId, 3, 10, voiceRoom2[1]);
+            seedDefaultChannel(gameId + "_voice_1", gameId, voiceRoom1.name(), "squad-room-1", "VOICE", adminId, 2, 10, voiceRoom1);
+            seedDefaultChannel(gameId + "_voice_2", gameId, voiceRoom2.name(), "squad-room-2", "VOICE", adminId, 3, 10, voiceRoom2);
         }
 
         mongoTemplate.indexOps("game_hubs").ensureIndex(new Index().on("id", Sort.Direction.ASC).unique());
@@ -233,53 +230,18 @@ public class DatabaseSeeder implements CommandLineRunner {
         mongoTemplate.remove(Query.query(Criteria.where("id").nin(COMMUNITY_GAME_IDS)), "game_hubs");
     }
 
-    private String[] defaultVoiceRoomConfig(String gameId, int slot) {
-        return switch (gameId) {
-            case "league-of-legends" -> slot == 1
-                    ? new String[]{"LMHT · Flex 5v5 Leo Rank", "Leo Rank"}
-                    : new String[]{"LMHT · ARAM Giao Lưu", "Casual"};
-            case "valorant" -> slot == 1
-                    ? new String[]{"Valorant · Đấu Hạng 5v5", "Leo Rank"}
-                    : new String[]{"Valorant · Đấu Thường Chill", "Casual"};
-            case "lien-quan" -> slot == 1
-                    ? new String[]{"Liên Quân · Leo Rank 5v5", "Leo Rank"}
-                    : new String[]{"Liên Quân · Đấu Thường Vui Vẻ", "Đấu thường"};
-            case "free-fire" -> slot == 1
-                    ? new String[]{"Free Fire · Tử Chiến Squad 4", "Tử Chiến (CS)"}
-                    : new String[]{"Free Fire · Sinh Tồn Săn Booyah", "Sinh Tồn (BR)"};
-            default -> slot == 1
-                    ? new String[]{gameId + " · Phòng 1", "Leo Rank"}
-                    : new String[]{gameId + " · Phòng 2", "Casual"};
-        };
-    }
-
     private void seedDefaultChannel(String id, String gameId, String name, String slug, String type,
-                                    String ownerId, int position, Integer capacity, String defaultPlayMode) {
+                                    String ownerId, int position, Integer capacity,
+                                    DefaultVoiceRoomNormalizationRunner.DefaultVoiceRoomSpec spec) {
         Query channelQuery = Query.query(Criteria.where("id").is(id));
         Document existing = mongoTemplate.findOne(channelQuery, Document.class, "community_channels");
         if (existing != null) {
             if ("VOICE".equals(type)) {
-                Update metadata = new Update();
-                String currentName = existing.getString("name");
-                boolean wasLegacyDefaultName = "Squad Room 1".equals(currentName) || "Squad Room 2".equals(currentName);
-                if (Boolean.TRUE.equals(existing.getBoolean("isDefault")) && wasLegacyDefaultName) {
-                    metadata.set("name", name);
-                }
-                if (!existing.containsKey("rankRequirement") || "All Ranks".equals(existing.getString("rankRequirement"))) {
-                    metadata.set("rankRequirement", "Tất cả rank");
-                }
-                if (defaultPlayMode != null && (!existing.containsKey("playMode") || wasLegacyDefaultName)) {
-                    metadata.set("playMode", defaultPlayMode);
-                }
-                if (!metadata.getUpdateObject().isEmpty()) mongoTemplate.updateFirst(channelQuery, metadata, "community_channels");
-            }
-            if ("VOICE".equals(type) && (existing.getString("livekitRoomName") == null
-                    || existing.getString("livekitRoomName").isBlank())) {
-                mongoTemplate.updateFirst(channelQuery,
-                        Update.update("livekitRoomName", "voice_" + id), "community_channels");
+                DefaultVoiceRoomNormalizationRunner.normalizeVoiceRoomMetadata(mongoTemplate, existing, spec);
             }
             return;
         }
+        String defaultPlayMode = spec != null ? spec.playMode() : "Casual";
         Document channel = d(
                 "id", id,
                 "gameId", gameId,
@@ -292,10 +254,18 @@ public class DatabaseSeeder implements CommandLineRunner {
                 "locked", false,
                 "isDefault", true,
                 "rankRequirement", "Tất cả rank",
-                "playMode", defaultPlayMode != null ? defaultPlayMode : "Casual",
+                "playMode", defaultPlayMode,
                 "position", position,
                 "createdAt", Instant.now()
         );
+        if ("VOICE".equals(type) && spec != null) {
+            if (spec.description() != null && !spec.description().isBlank()) {
+                channel.append("description", spec.description());
+            }
+            if (spec.personalityTags() != null && !spec.personalityTags().isEmpty()) {
+                channel.append("personalityTags", spec.personalityTags());
+            }
+        }
         if (capacity != null) channel.append("capacity", capacity);
         mongoTemplate.insert(channel, "community_channels");
     }

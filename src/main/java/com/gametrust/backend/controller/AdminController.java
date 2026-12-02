@@ -150,4 +150,18 @@ public class AdminController {
         }
         return ApiResponse.success("Role updated successfully", UserResponse.fromUser(user));
     }
+
+    // --- User Feedback & Bug Reports ---
+    @GetMapping("/feedback")
+    public ApiResponse<List<Map<String, Object>>> getFeedback() {
+        return ApiResponse.success(platformService.getAllFeedback());
+    }
+
+    @PatchMapping("/feedback/{id}/status")
+    public ApiResponse<Map<String, Object>> updateFeedbackStatus(
+            @PathVariable String id,
+            @RequestBody Map<String, String> body) {
+        String status = body != null ? body.get("status") : null;
+        return ApiResponse.success("Feedback status updated", platformService.updateFeedbackStatus(id, status));
+    }
 }
