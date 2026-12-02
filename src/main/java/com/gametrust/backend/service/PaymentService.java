@@ -79,6 +79,10 @@ public class PaymentService {
     }
 
     public PaymentResponse createPremiumPaymentLink(String userId, String username) {
+        if (userId != null && !userId.isBlank()
+                && userRepository.findById(userId).map(User::hasActivePremium).orElse(false)) {
+            throw new BadRequestException("Tài khoản của bạn hiện đã kích hoạt gói Premium.");
+        }
         CreatePaymentRequest request = new CreatePaymentRequest();
         request.setAmountVnd(PREMIUM_PRICE_VND);
         request.setDescription("GameTrust Premium 30 ngày");

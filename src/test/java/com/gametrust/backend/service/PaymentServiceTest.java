@@ -111,6 +111,21 @@ class PaymentServiceTest {
     }
 
     @Test
+    @DisplayName("Should reject direct Premium order when user already has active Premium")
+    void shouldRejectDirectPremiumOrderWhenUserAlreadyHasActivePremium() {
+        User activePremiumUser = new User();
+        activePremiumUser.setId("user123");
+        activePremiumUser.setPremium(true);
+        activePremiumUser.setPremiumExpiresAt(Instant.now().plusSeconds(86400));
+        when(userRepository.findById("user123")).thenReturn(Optional.of(activePremiumUser));
+
+        assertThrows(BadRequestException.class,
+                () -> paymentService.createPremiumPaymentLink("user123", "User"));
+
+        verify(transactionRepository, never()).save(any(WalletTransaction.class));
+    }
+
+    @Test
     @DisplayName("Successful Premium payment grants entitlement without crediting wallet")
     void shouldFulfillPremiumPaymentWithoutCreditingWallet() {
         WalletTransaction tx = new WalletTransaction(889900L, "owner-id", "Owner", 1.93, 49000, "GT889900");
