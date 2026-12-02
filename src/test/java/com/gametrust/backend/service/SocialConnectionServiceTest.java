@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -86,6 +87,33 @@ class SocialConnectionServiceTest {
 
         assertThrows(BadRequestException.class,
                 () -> service.sendMessage("user-b", "hello", alice));
+    }
+
+    @Test
+    void removesAcceptedFriendshipForCurrentUser() {
+        Document accepted = pendingRequest();
+        accepted.put("status", "ACCEPTED");
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("friend_relationships")))
+                .thenReturn(accepted);
+
+        service.removeFriend("user-b", alice);
+
+        verify(mongoTemplate).remove(any(Query.class), eq("friend_relationships"));
+    }
+
+    @Test
+    void doesNotRemoveRelationshipWhenTargetIsNotFriend() {
+        when(mongoTemplate.findOne(any(Query.class), eq(Document.class), eq("friend_relationships")))
+                .thenReturn(null);
+
+        assertThrows(BadRequestException.class, () -> service.removeFriend("user-b", alice));
+        verify(mongoTemplate, never()).remove(any(Query.class), eq("friend_relationships"));
+    }
+
+    @Test
+    void rejectsRemovingSelfFromFriends() {
+        assertThrows(BadRequestException.class, () -> service.removeFriend("user-a", alice));
+        verify(mongoTemplate, never()).remove(any(Query.class), eq("friend_relationships"));
     }
 
     @Test

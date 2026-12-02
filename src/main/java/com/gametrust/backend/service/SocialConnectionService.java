@@ -140,6 +140,22 @@ public class SocialConnectionService {
         return result;
     }
 
+    public synchronized void removeFriend(String targetUserId, UserPrincipal currentUser) {
+        if (currentUser.getId().equals(targetUserId)) {
+            throw new BadRequestException("Không thể xóa chính mình khỏi danh sách bạn bè");
+        }
+
+        String pairKey = pairKey(currentUser.getId(), targetUserId);
+        Query friendshipQuery = Query.query(Criteria.where("pairKey").is(pairKey)
+                .and("status").is("ACCEPTED"));
+        Document friendship = mongoTemplate.findOne(friendshipQuery, Document.class, FRIENDSHIPS);
+        if (friendship == null) {
+            throw new BadRequestException("Người chơi này không có trong danh sách bạn bè");
+        }
+
+        mongoTemplate.remove(friendshipQuery, FRIENDSHIPS);
+    }
+
     public List<Map<String, Object>> getMessages(String otherUserId, int requestedLimit, UserPrincipal currentUser) {
         requireFriendship(currentUser.getId(), otherUserId);
         int limit = Math.max(1, Math.min(100, requestedLimit));

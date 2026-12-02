@@ -7,6 +7,7 @@ import com.gametrust.backend.security.UserPrincipal;
 import com.gametrust.backend.service.SocialConnectionService;
 import jakarta.validation.Valid;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -60,6 +61,14 @@ public class SocialConnectionController {
     @GetMapping("/friends")
     public ApiResponse<List<Map<String, Object>>> friends(@AuthenticationPrincipal UserPrincipal user) {
         return ApiResponse.success(service.getFriends(user));
+    }
+
+    @DeleteMapping("/friends/{userId}")
+    public ApiResponse<Void> removeFriend(
+            @PathVariable String userId,
+            @AuthenticationPrincipal UserPrincipal user) {
+        service.removeFriend(userId, user);
+        return ApiResponse.success("Đã xóa bạn bè", null);
     }
 
     @GetMapping("/conversations/{userId}/messages")
