@@ -4,7 +4,9 @@ import org.bson.Document;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.index.Index;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
@@ -58,6 +60,21 @@ public class DefaultVoiceRoomNormalizationRunner implements CommandLineRunner {
         } catch (Exception ex) {
             log.warn("Could not purge legacy mock records on startup: {}", ex.getMessage());
         }
+        try {
+            ensureTournamentRegistrationIndex();
+        } catch (Exception ex) {
+            log.warn("Could not ensure tournament registration unique index on startup: {}", ex.getMessage());
+        }
+    }
+
+    public void ensureTournamentRegistrationIndex() {
+        mongoTemplate.indexOps("tournament_registrations").ensureIndex(
+                new Index()
+                        .on("tournamentId", Sort.Direction.ASC)
+                        .on("registeredBy", Sort.Direction.ASC)
+                        .unique()
+                        .named("uniq_tournament_registeredBy")
+        );
     }
 
     /**

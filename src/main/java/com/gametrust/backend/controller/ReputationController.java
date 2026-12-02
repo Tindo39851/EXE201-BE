@@ -3,6 +3,7 @@ package com.gametrust.backend.controller;
 import com.gametrust.backend.dto.common.ApiResponse;
 import com.gametrust.backend.dto.platform.PlatformRequests.CreateReportRequest;
 import com.gametrust.backend.dto.platform.PlatformRequests.CreateReviewRequest;
+import com.gametrust.backend.dto.platform.PublicReportSummary;
 import com.gametrust.backend.service.PlatformService;
 import jakarta.validation.Valid;
 import org.springframework.security.access.AccessDeniedException;
@@ -32,8 +33,8 @@ public class ReputationController {
     }
 
     @GetMapping("/reports")
-    public ApiResponse<List<Map<String, Object>>> reports() {
-        return ApiResponse.success(service.getReports());
+    public ApiResponse<List<PublicReportSummary>> reports() {
+        return ApiResponse.success(service.getPublicReportSummaries());
     }
 
     @GetMapping("/reviews")

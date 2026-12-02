@@ -18,12 +18,23 @@ import org.mockito.Mock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.core.env.Environment;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import vn.payos.PayOS;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -31,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -268,5 +280,161 @@ class PaymentServiceTest {
         assertThrows(BadRequestException.class, () ->
                 paymentService.cancelPendingOrder(777888L, "owner-id", false)
         );
+    }
+
+    @Test
+    @DisplayName("Wallet Premium purchase rejects active Premium user without touching wallet")
+    void shouldRejectWalletSubscribeWhenAlreadyActivePremium() {
+        User activeUser = new User("member", "m@gt.vn", "pw", com.gametrust.backend.entity.Role.MEMBER);
+        activeUser.setId("u-prem");
+        activeUser.setWalletBalance(200_000.0);
+        activeUser.setPremium(true);
+        activeUser.setPremiumTier("PREMIUM");
+        activeUser.setPremiumExpiresAt(Instant.now().plus(15, ChronoUnit.DAYS));
+        when(userRepository.findById("u-prem")).thenReturn(Optional.of(activeUser));
+
+        assertThrows(BadRequestException.class,
+                () -> paymentService.subscribePremium("u-prem", "member"));
+
+        verify(mongoTemplate, never()).findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class), eq(User.class));
+        verify(transactionRepository, never()).save(any(WalletTransaction.class));
+        assertEquals(200_000.0, activeUser.getWalletBalance());
+    }
+
+    @Test
+    @DisplayName("Wallet Premium purchase succeeds for eligible non-Premium user with sufficient balance")
+    void shouldDeductWalletAndActivatePremiumWhenEligible() {
+        User eligible = new User("member", "m@gt.vn", "pw", com.gametrust.backend.entity.Role.MEMBER);
+        eligible.setId("u-ok");
+        eligible.setWalletBalance(100_000.0);
+        eligible.setPremium(false);
+        when(userRepository.findById("u-ok")).thenReturn(Optional.of(eligible));
+
+        User updated = new User("member", "m@gt.vn", "pw", com.gametrust.backend.entity.Role.MEMBER);
+        updated.setId("u-ok");
+        updated.setWalletBalance(51_000.0);
+        updated.setPremium(true);
+        updated.setPremiumTier("PREMIUM");
+        updated.setPremiumExpiresAt(Instant.now().plus(30, ChronoUnit.DAYS));
+
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class), eq(User.class)))
+                .thenReturn(updated);
+
+        var response = paymentService.subscribePremium("u-ok", "member");
+
+        assertTrue(response.isPremium());
+        assertEquals(51_000.0, response.getWalletBalance());
+
+        ArgumentCaptor<Query> queryCaptor = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate).findAndModify(queryCaptor.capture(), any(Update.class), any(FindAndModifyOptions.class), eq(User.class));
+        String serializedQuery = queryCaptor.getValue().getQueryObject().toString();
+        assertTrue(serializedQuery.contains("walletBalance"));
+        assertTrue(serializedQuery.contains("isPremium"));
+        verify(transactionRepository, times(1)).save(any(WalletTransaction.class));
+    }
+
+    @Test
+    @DisplayName("Wallet Premium purchase fails without activating Premium when balance is insufficient")
+    void shouldRejectWalletSubscribeWhenBalanceInsufficient() {
+        User poorUser = new User("poor", "p@gt.vn", "pw", com.gametrust.backend.entity.Role.MEMBER);
+        poorUser.setId("u-poor");
+        poorUser.setWalletBalance(10_000.0);
+        poorUser.setPremium(false);
+        when(userRepository.findById("u-poor")).thenReturn(Optional.of(poorUser));
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class), eq(User.class)))
+                .thenReturn(null);
+
+        assertThrows(BadRequestException.class,
+                () -> paymentService.subscribePremium("u-poor", "poor"));
+
+        assertFalse(poorUser.isPremium());
+        verify(transactionRepository, never()).save(any(WalletTransaction.class));
+    }
+
+    @Test
+    @DisplayName("Concurrent wallet Premium purchases allow at most one success and deduct wallet only once")
+    void shouldAllowAtMostOneSuccessUnderConcurrentWalletSubscribe() throws Exception {
+        final Object dbLock = new Object();
+        User sharedUser = new User("race", "r@gt.vn", "pw", com.gametrust.backend.entity.Role.MEMBER);
+        sharedUser.setId("u-race");
+        sharedUser.setWalletBalance(120_000.0);
+        sharedUser.setPremium(false);
+
+        when(userRepository.findById("u-race")).thenAnswer(inv -> {
+            synchronized (dbLock) {
+                User copy = new User(sharedUser.getUsername(), sharedUser.getEmail(), "pw", sharedUser.getRole());
+                copy.setId(sharedUser.getId());
+                copy.setWalletBalance(sharedUser.getWalletBalance());
+                copy.setPremium(sharedUser.isPremium());
+                copy.setPremiumTier(sharedUser.getPremiumTier());
+                copy.setPremiumExpiresAt(sharedUser.getPremiumExpiresAt());
+                return Optional.of(copy);
+            }
+        });
+
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class), eq(User.class)))
+                .thenAnswer(inv -> {
+                    Query q = inv.getArgument(0, Query.class);
+                    Update u = inv.getArgument(1, Update.class);
+                    String qText = q.getQueryObject().toString();
+                    synchronized (dbLock) {
+                        // Simulate MongoDB atomic filter: walletBalance >= 49000 AND not active premium
+                        boolean hasBalance = sharedUser.getWalletBalance() >= 49_000.0;
+                        boolean notActive = !sharedUser.hasActivePremium();
+                        if (!qText.contains("isPremium") || !hasBalance || !notActive) {
+                            return null;
+                        }
+                        sharedUser.setWalletBalance(sharedUser.getWalletBalance() - 49_000.0);
+                        sharedUser.setPremium(true);
+                        sharedUser.setPremiumTier("PREMIUM");
+                        Instant expires = u.getUpdateObject().get("$set", org.bson.Document.class).get("premiumExpiresAt", Instant.class);
+                        sharedUser.setPremiumExpiresAt(expires);
+
+                        User snapshot = new User(sharedUser.getUsername(), sharedUser.getEmail(), "pw", sharedUser.getRole());
+                        snapshot.setId(sharedUser.getId());
+                        snapshot.setWalletBalance(sharedUser.getWalletBalance());
+                        snapshot.setPremium(true);
+                        snapshot.setPremiumTier("PREMIUM");
+                        snapshot.setPremiumExpiresAt(sharedUser.getPremiumExpiresAt());
+                        return snapshot;
+                    }
+                });
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicInteger successes = new AtomicInteger(0);
+        AtomicInteger rejections = new AtomicInteger(0);
+        AtomicReference<Throwable> unexpected = new AtomicReference<>();
+
+        List<Future<?>> futures = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            futures.add(pool.submit(() -> {
+                ready.countDown();
+                try {
+                    start.await();
+                    paymentService.subscribePremium("u-race", "race");
+                    successes.incrementAndGet();
+                } catch (BadRequestException expected) {
+                    rejections.incrementAndGet();
+                } catch (Throwable t) {
+                    unexpected.set(t);
+                }
+            }));
+        }
+        ready.await();
+        start.countDown();
+        for (Future<?> f : futures) {
+            f.get();
+        }
+        pool.shutdownNow();
+
+        assertEquals(null, unexpected.get());
+        assertEquals(1, successes.get());
+        assertEquals(1, rejections.get());
+        assertEquals(71_000.0, sharedUser.getWalletBalance());
+        assertTrue(sharedUser.hasActivePremium());
+        assertTrue(sharedUser.getPremiumExpiresAt().isBefore(Instant.now().plus(31, ChronoUnit.DAYS)));
+        verify(transactionRepository, times(1)).save(any(WalletTransaction.class));
     }
 }

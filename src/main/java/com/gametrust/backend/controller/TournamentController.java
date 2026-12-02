@@ -2,10 +2,11 @@ package com.gametrust.backend.controller;
 
 import com.gametrust.backend.dto.common.ApiResponse;
 import com.gametrust.backend.dto.platform.PlatformRequests.TournamentRegistrationRequest;
+import com.gametrust.backend.exception.UnauthorizedException;
+import com.gametrust.backend.security.UserPrincipal;
 import com.gametrust.backend.service.PlatformService;
 import jakarta.validation.Valid;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -29,8 +30,11 @@ public class TournamentController {
 
     @GetMapping("/my")
     public ApiResponse<List<Map<String, Object>>> myTournaments(
-            @AuthenticationPrincipal UserDetails user) {
-        return ApiResponse.success(service.getMyTournaments(user.getUsername()));
+            @AuthenticationPrincipal UserPrincipal user) {
+        if (user == null) {
+            throw new UnauthorizedException("Vui lòng đăng nhập để xem lịch sử đăng ký giải đấu");
+        }
+        return ApiResponse.success(service.getMyTournaments(user.getId(), user.getUsername()));
     }
 
     @GetMapping("/{id}")
@@ -47,7 +51,10 @@ public class TournamentController {
     public ApiResponse<Map<String, Object>> register(
             @PathVariable String id,
             @Valid @RequestBody TournamentRegistrationRequest request,
-            @AuthenticationPrincipal UserDetails user) {
-        return ApiResponse.success(service.registerTournament(id, request, user.getUsername()));
+            @AuthenticationPrincipal UserPrincipal user) {
+        if (user == null) {
+            throw new UnauthorizedException("Vui lòng đăng nhập để đăng ký tham gia giải đấu");
+        }
+        return ApiResponse.success(service.registerTournament(id, request, user.getId(), user.getUsername()));
     }
 }

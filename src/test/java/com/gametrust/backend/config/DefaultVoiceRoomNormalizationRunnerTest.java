@@ -123,4 +123,20 @@ class DefaultVoiceRoomNormalizationRunnerTest {
         verify(mongoTemplate).remove(any(Query.class), eq("clans"));
         verify(mongoTemplate).remove(any(Query.class), eq("reputation_metrics"));
     }
+
+    @Test
+    void ensuresUniqueTournamentRegistrationCompoundIndex() {
+        var indexOps = org.mockito.Mockito.mock(org.springframework.data.mongodb.core.index.IndexOperations.class);
+        when(mongoTemplate.indexOps("tournament_registrations")).thenReturn(indexOps);
+
+        runner.ensureTournamentRegistrationIndex();
+
+        ArgumentCaptor<org.springframework.data.mongodb.core.index.Index> indexCaptor =
+                ArgumentCaptor.forClass(org.springframework.data.mongodb.core.index.Index.class);
+        verify(indexOps).ensureIndex(indexCaptor.capture());
+        Document keys = indexCaptor.getValue().getIndexKeys();
+        assertEquals(1, keys.get("tournamentId"));
+        assertEquals(1, keys.get("registeredBy"));
+        assertEquals(true, indexCaptor.getValue().getIndexOptions().get("unique"));
+    }
 }

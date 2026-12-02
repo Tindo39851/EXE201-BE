@@ -7,11 +7,13 @@ import com.gametrust.backend.dto.platform.PlatformRequests.CreateReviewRequest;
 import com.gametrust.backend.dto.platform.PlatformRequests.MatchmakingRequest;
 import com.gametrust.backend.dto.platform.PlatformRequests.TournamentRegistrationRequest;
 import com.gametrust.backend.dto.platform.PlatformRequests.UpdateSquadProfileRequest;
+import com.gametrust.backend.dto.platform.PublicReportSummary;
 import com.gametrust.backend.exception.BadRequestException;
 import com.gametrust.backend.exception.ResourceNotFoundException;
 import org.bson.Document;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -697,38 +699,122 @@ public class PlatformService {
         mongoTemplate.remove(Query.query(Criteria.where("tournamentId").is(id)), "tournament_brackets");
     }
 
-    public Map<String, Object> registerTournament(String tournamentId, TournamentRegistrationRequest request, String username) {
+    public Map<String, Object> registerTournament(String tournamentId, TournamentRegistrationRequest request, String accountId) {
+        return registerTournament(tournamentId, request, accountId, accountId);
+    }
+
+    public Map<String, Object> registerTournament(
+            String tournamentId,
+            TournamentRegistrationRequest request,
+            String accountId,
+            String username) {
+        if (accountId == null || accountId.isBlank()) {
+            throw new BadRequestException("Vui lòng đăng nhập để đăng ký tham gia giải đấu.");
+        }
+        String normalizedAccountId = accountId.trim();
         Document tournament = findOne("tournaments", "id", tournamentId, "Tournament not found");
         String status = tournament.getString("status");
         if (status != null && (status.equalsIgnoreCase("COMPLETED") || status.equalsIgnoreCase("CANCELLED"))) {
             throw new BadRequestException("Giải đấu đã ở trạng thái " + status + " và không còn tiếp nhận đăng ký mới.");
         }
 
-        int maxTeams = tournament.getInteger("maxTeams", 16);
-        int currentRegistered = tournament.getInteger("registeredTeams", 0);
-        if (currentRegistered >= maxTeams) {
-            throw new BadRequestException("Giải đấu đã đạt giới hạn tối đa số đội tham gia (" + maxTeams + " đội).");
+        boolean alreadyRegistered = mongoTemplate.exists(
+                Query.query(new Criteria().andOperator(
+                        Criteria.where("tournamentId").is(tournamentId),
+                        Criteria.where("registeredBy").is(normalizedAccountId)
+                )),
+                "tournament_registrations"
+        );
+        if (alreadyRegistered) {
+            throw new BadRequestException("Tài khoản của bạn đã đăng ký tham gia giải đấu này rồi.");
         }
 
-        mongoTemplate.insert(doc(
-                "tournamentId", tournamentId,
-                "teamName", request.teamName(),
-                "captainDiscord", request.captainDiscord(),
-                "registeredBy", username,
-                "status", "CONFIRMED",
-                "createdAt", Instant.now()
-        ), "tournament_registrations");
+        int maxTeams = tournament.getInteger("maxTeams", 16);
+        Query slotQuery = Query.query(new Criteria().andOperator(
+                Criteria.where("id").is(tournamentId),
+                Criteria.where("status").nin("COMPLETED", "CANCELLED", "completed", "cancelled"),
+                new Criteria().orOperator(
+                        Criteria.where("registeredTeams").lt(maxTeams),
+                        Criteria.where("registeredTeams").exists(false)
+                )
+        ));
+        Document reserved = mongoTemplate.findAndModify(
+                slotQuery,
+                new Update().inc("registeredTeams", 1),
+                FindAndModifyOptions.options().returnNew(true),
+                Document.class,
+                "tournaments"
+        );
+        if (reserved == null) {
+            throw new BadRequestException("Giải đấu đã đạt giới hạn tối đa số đội tham gia (" + maxTeams + " đội) hoặc đã đóng đăng ký.");
+        }
 
-        int updatedCount = currentRegistered + 1;
-        Query tq = Query.query(Criteria.where("id").is(tournamentId));
-        Update tu = new Update().set("registeredTeams", updatedCount).set("teams", updatedCount + " / " + maxTeams);
-        mongoTemplate.updateFirst(tq, tu, "tournaments");
+        try {
+            mongoTemplate.insert(doc(
+                    "tournamentId", tournamentId,
+                    "teamName", request.teamName(),
+                    "captainDiscord", request.captainDiscord(),
+                    "registeredBy", normalizedAccountId,
+                    "registeredByUsername", username != null ? username : normalizedAccountId,
+                    "status", "CONFIRMED",
+                    "createdAt", Instant.now()
+            ), "tournament_registrations");
+        } catch (DuplicateKeyException ex) {
+            compensateTournamentSlot(tournamentId, maxTeams);
+            throw new BadRequestException("Tài khoản của bạn đã đăng ký tham gia giải đấu này rồi.");
+        } catch (RuntimeException ex) {
+            compensateTournamentSlot(tournamentId, maxTeams);
+            throw ex;
+        }
+
+        int updatedCount = reserved.getInteger("registeredTeams", 1);
+        mongoTemplate.updateFirst(
+                Query.query(Criteria.where("id").is(tournamentId)),
+                Update.update("teams", updatedCount + " / " + maxTeams),
+                "tournaments"
+        );
 
         return doc("success", true, "message", "Squad successfully registered for tournament");
     }
 
-    public List<Map<String, Object>> getMyTournaments(String username) {
-        Query query = Query.query(Criteria.where("registeredBy").is(username));
+    private void compensateTournamentSlot(String tournamentId, int maxTeams) {
+        Query decrementQuery = Query.query(new Criteria().andOperator(
+                Criteria.where("id").is(tournamentId),
+                Criteria.where("registeredTeams").gt(0)
+        ));
+        Document compensated = mongoTemplate.findAndModify(
+                decrementQuery,
+                new Update().inc("registeredTeams", -1),
+                FindAndModifyOptions.options().returnNew(true),
+                Document.class,
+                "tournaments"
+        );
+        if (compensated != null) {
+            int restoredCount = Math.max(0, compensated.getInteger("registeredTeams", 0));
+            mongoTemplate.updateFirst(
+                    Query.query(Criteria.where("id").is(tournamentId)),
+                    Update.update("teams", restoredCount + " / " + maxTeams),
+                    "tournaments"
+            );
+        }
+    }
+
+    public List<Map<String, Object>> getMyTournaments(String accountId) {
+        return getMyTournaments(accountId, accountId);
+    }
+
+    public List<Map<String, Object>> getMyTournaments(String accountId, String username) {
+        Set<String> keys = new HashSet<>();
+        if (accountId != null && !accountId.isBlank()) {
+            keys.add(accountId.trim());
+        }
+        if (username != null && !username.isBlank()) {
+            keys.add(username.trim());
+        }
+        if (keys.isEmpty()) {
+            return List.of();
+        }
+        Query query = Query.query(Criteria.where("registeredBy").in(keys));
         query.with(Sort.by(Sort.Direction.DESC, "createdAt"));
         return find(query, "tournament_registrations");
     }
@@ -876,6 +962,36 @@ public class PlatformService {
 
     public List<Map<String, Object>> getReports() {
         return find(new Query().with(Sort.by(Sort.Direction.DESC, "createdAt")), "reputation_reports");
+    }
+
+    /**
+     * Public-safe summary of moderation reports for community feeds.
+     * Sensitive internal fields (reporter, reason, resolution) are excluded via projection and typed DTO mapping.
+     */
+    public List<PublicReportSummary> getPublicReportSummaries() {
+        Query query = new Query().with(Sort.by(Sort.Direction.DESC, "createdAt"));
+        query.fields()
+                .include("id")
+                .include("type")
+                .include("targetType")
+                .include("source")
+                .include("user")
+                .include("status")
+                .include("badgeColor");
+        List<Document> docs = mongoTemplate.find(query, Document.class, "reputation_reports");
+        List<PublicReportSummary> summaries = new ArrayList<>(docs.size());
+        for (Document d : docs) {
+            summaries.add(new PublicReportSummary(
+                    d.getString("id"),
+                    d.getString("type"),
+                    d.getString("targetType"),
+                    d.getString("source"),
+                    d.getString("user"),
+                    d.getString("status"),
+                    d.getString("badgeColor") != null ? d.getString("badgeColor") : "yellow"
+            ));
+        }
+        return summaries;
     }
 
     public List<Map<String, Object>> getReviews() {

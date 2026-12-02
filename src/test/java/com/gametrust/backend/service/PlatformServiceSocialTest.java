@@ -345,4 +345,28 @@ class PlatformServiceSocialTest {
         assertEquals("Kim Cương", top.get(0).get("tier"));
         assertEquals("9.8", top.get(0).get("rep"));
     }
+
+    @Test
+    void getPublicReportSummaries_StripsReporterAndReasonFields() {
+        Document sensitiveDoc = new Document()
+                .append("id", "#RPT_999")
+                .append("type", "TOXICITY")
+                .append("targetType", "PLAYER")
+                .append("source", "USER_REPORT")
+                .append("user", "TARGET_USER")
+                .append("status", "PENDING")
+                .append("badgeColor", "red")
+                .append("reporter", "secret_reporter_username")
+                .append("reason", "Private abuse reason details")
+                .append("resolution", "Internal admin note");
+
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("reputation_reports")))
+                .thenReturn(List.of(sensitiveDoc));
+
+        var summaries = platformService.getPublicReportSummaries();
+        assertEquals(1, summaries.size());
+        assertEquals("#RPT_999", summaries.get(0).id());
+        assertEquals("TARGET_USER", summaries.get(0).user());
+        assertEquals("red", summaries.get(0).badgeColor());
+    }
 }

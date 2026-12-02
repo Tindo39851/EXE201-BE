@@ -96,7 +96,10 @@ public class SecurityConfig {
                                 "/api/tournaments/*",
                                 "/api/tournaments/*/bracket",
                                 "/api/clans/**",
-                                "/api/reputation/**",
+                                "/api/reputation/metrics",
+                                "/api/reputation/reviews",
+                                "/api/reputation/top-players",
+                                "/api/reputation/reports",
                                 "/api/social/**",
                                 "/api/community/**"
                         ).permitAll()

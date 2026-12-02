@@ -707,15 +707,22 @@ public class PaymentService {
         User existing = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thông tin tài khoản: " + userId));
 
+        if (existing.hasActivePremium()) {
+            throw new BadRequestException("Tài khoản của bạn hiện đã kích hoạt gói Premium.");
+        }
+
         long costVnd = 49000L;
         Instant now = Instant.now();
-        Instant expiresAt = (existing.getPremiumExpiresAt() != null && existing.getPremiumExpiresAt().isAfter(now))
-                ? existing.getPremiumExpiresAt().plus(30, ChronoUnit.DAYS)
-                : now.plus(30, ChronoUnit.DAYS);
+        Instant expiresAt = now.plus(30, ChronoUnit.DAYS);
 
+        Criteria notActivePremium = new Criteria().orOperator(
+                Criteria.where("isPremium").ne(true),
+                Criteria.where("premiumExpiresAt").lte(now)
+        );
         Query atomicQuery = new Query(new Criteria().andOperator(
                 Criteria.where("id").is(userId),
-                Criteria.where("walletBalance").gte((double) costVnd)
+                Criteria.where("walletBalance").gte((double) costVnd),
+                notActivePremium
         ));
         Update atomicUpdate = new Update()
                 .inc("walletBalance", -(double) costVnd)
@@ -731,6 +738,9 @@ public class PaymentService {
                 User.class
         );
         if (user == null) {
+            if (userRepository.findById(userId).map(User::hasActivePremium).orElse(false)) {
+                throw new BadRequestException("Tài khoản của bạn hiện đã kích hoạt gói Premium.");
+            }
             throw new BadRequestException("Số dư ví không đủ 49.000 VNĐ. Vui lòng nạp thêm PayOS để kích hoạt gói Premium!");
         }
 
