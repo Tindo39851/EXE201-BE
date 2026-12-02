@@ -36,6 +36,15 @@ public class PaymentController {
         return ApiResponse.success("Payment link created successfully", response);
     }
 
+    @PostMapping("/premium/checkout")
+    public ApiResponse<PaymentResponse> createPremiumCheckout(
+            @AuthenticationPrincipal UserPrincipal user) {
+        String userId = user != null ? user.getId() : "guest";
+        String username = user != null ? user.getUsername() : "Operative";
+        PaymentResponse response = paymentService.createPremiumPaymentLink(userId, username);
+        return ApiResponse.success("Đã tạo mã thanh toán PayOS cho gói Premium 30 ngày", response);
+    }
+
     @PostMapping("/webhook")
     public ResponseEntity<Map<String, Object>> webhook(@RequestBody JsonNode payload) {
         boolean success = paymentService.handleWebhook(payload);

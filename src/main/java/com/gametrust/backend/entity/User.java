@@ -5,6 +5,8 @@ import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 import org.springframework.data.mongodb.core.mapping.Field;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 @Document(collection = "users")
 public class User {
@@ -45,6 +47,9 @@ public class User {
 
     @Field("premiumExpiresAt")
     private Instant premiumExpiresAt;
+
+    @Field("fulfilledPaymentOrders")
+    private List<Long> fulfilledPaymentOrders = new ArrayList<>();
 
     @Field("createdAt")
     private Instant createdAt = Instant.now();
@@ -176,6 +181,14 @@ public class User {
 
     public void setPremiumExpiresAt(Instant premiumExpiresAt) {
         this.premiumExpiresAt = premiumExpiresAt;
+    }
+
+    public List<Long> getFulfilledPaymentOrders() {
+        return fulfilledPaymentOrders;
+    }
+
+    public void setFulfilledPaymentOrders(List<Long> fulfilledPaymentOrders) {
+        this.fulfilledPaymentOrders = fulfilledPaymentOrders != null ? fulfilledPaymentOrders : new ArrayList<>();
     }
 
     public Instant getCreatedAt() {

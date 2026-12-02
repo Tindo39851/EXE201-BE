@@ -49,6 +49,9 @@ public class PaymentService {
     public static final long MIN_DEPOSIT_VND = 10000L;       // 10k VND
     public static final long MAX_DEPOSIT_VND = 50000000L;    // 50,000,000 VND (50 triệu)
     public static final int MAX_PENDING_ORDERS_LIMIT = 5;
+    public static final long PREMIUM_PRICE_VND = 49000L;
+    public static final String PURPOSE_WALLET_TOPUP = "WALLET_TOPUP";
+    public static final String PURPOSE_PREMIUM_SUBSCRIPTION = "PREMIUM_SUBSCRIPTION";
 
     private final PayOS payOS;
     private final WalletTransactionRepository transactionRepository;
@@ -72,6 +75,18 @@ public class PaymentService {
     }
 
     public PaymentResponse createPaymentLink(CreatePaymentRequest request, String userId, String username) {
+        return createPaymentLink(request, userId, username, PURPOSE_WALLET_TOPUP);
+    }
+
+    public PaymentResponse createPremiumPaymentLink(String userId, String username) {
+        CreatePaymentRequest request = new CreatePaymentRequest();
+        request.setAmountVnd(PREMIUM_PRICE_VND);
+        request.setDescription("GameTrust Premium 30 ngày");
+        return createPaymentLink(request, userId, username, PURPOSE_PREMIUM_SUBSCRIPTION);
+    }
+
+    private PaymentResponse createPaymentLink(CreatePaymentRequest request, String userId, String username, String purpose) {
+        boolean premiumCheckout = PURPOSE_PREMIUM_SUBSCRIPTION.equals(purpose);
         // 1. Authentication Security: Block unauthenticated / guest orders on all environments
         if (userId == null || userId.isBlank() || "guest".equalsIgnoreCase(userId)) {
             throw new UnauthorizedException("Vui lòng đăng nhập tài khoản trước khi thực hiện giao dịch nạp tiền.");
@@ -117,11 +132,12 @@ public class PaymentService {
 
         // 4. Safe Return/Cancel URLs
         String frontendBaseUrl = environment.getProperty("app.frontend.url", "http://localhost:3000");
-        String returnUrl = frontendBaseUrl + "/wallet?status=success&orderCode=" + orderCode;
-        String cancelUrl = frontendBaseUrl + "/wallet?status=cancelled&orderCode=" + orderCode;
+        String returnPath = premiumCheckout ? "/profile" : "/wallet";
+        String returnUrl = frontendBaseUrl + returnPath + "?status=success&orderCode=" + orderCode;
+        String cancelUrl = frontendBaseUrl + returnPath + "?status=cancelled&orderCode=" + orderCode;
 
         PaymentLinkItem item = PaymentLinkItem.builder()
-                .name("Nạp Ví GameTrust")
+                .name(premiumCheckout ? "GameTrust Premium 30 ngay" : "Nap Vi GameTrust")
                 .quantity(1)
                 .price(amountVnd)
                 .build();
@@ -156,6 +172,7 @@ public class PaymentService {
             WalletTransaction transaction = new WalletTransaction(
                     orderCode, effectiveUserId, username != null ? username : "Operative",
                     amountUsd, (int) amountVnd, description);
+            transaction.setPurpose(purpose);
             transactionRepository.save(transaction);
             return response;
         }
@@ -205,6 +222,7 @@ public class PaymentService {
             transaction.setPaymentLinkId(checkoutData.getPaymentLinkId());
             transaction.setCheckoutUrl(checkoutData.getCheckoutUrl());
             transaction.setQrCode(checkoutData.getQrCode());
+            transaction.setPurpose(purpose);
             transactionRepository.save(transaction);
 
             log.info("[PAYMENT_CREATED] Created PayOS orderCode {} for user {} ({} VND / ${} USD)",
@@ -221,6 +239,7 @@ public class PaymentService {
                     (int) amountVnd,
                     description
             );
+            transaction.setPurpose(purpose);
             transactionRepository.save(transaction);
             return response;
         }
@@ -320,6 +339,11 @@ public class PaymentService {
             return;
         }
 
+        if (PURPOSE_PREMIUM_SUBSCRIPTION.equalsIgnoreCase(tx.getPurpose())) {
+            ensurePremiumPaymentFulfilled(tx);
+            return;
+        }
+
         try {
             Query userQuery = new Query(Criteria.where("id").is(tx.getUserId()));
             Update balanceUpdate = new Update().inc("walletBalance", (double) tx.getAmountVnd());
@@ -334,6 +358,46 @@ public class PaymentService {
                     tx.getAmountVnd(), tx.getUserId(), tx.getOrderCode());
         } catch (Exception ex) {
             log.error("[PAYMENT_CREDIT_ERROR] Failed to credit balance for user {} orderCode {}: {}",
+                    tx.getUserId(), tx.getOrderCode(), ex.getMessage(), ex);
+            throw ex;
+        }
+    }
+
+    private void ensurePremiumPaymentFulfilled(WalletTransaction tx) {
+        try {
+            User existing = userRepository.findById(tx.getUserId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy tài khoản để kích hoạt Premium."));
+
+            Instant now = Instant.now();
+            Instant expiresAt = existing.getPremiumExpiresAt() != null && existing.getPremiumExpiresAt().isAfter(now)
+                    ? existing.getPremiumExpiresAt().plus(30, ChronoUnit.DAYS)
+                    : now.plus(30, ChronoUnit.DAYS);
+
+            // Each PayOS order may grant Premium only once, even if webhook and polling race.
+            Query userQuery = new Query(new Criteria().andOperator(
+                    Criteria.where("id").is(tx.getUserId()),
+                    Criteria.where("fulfilledPaymentOrders").ne(tx.getOrderCode())
+            ));
+            Update premiumUpdate = new Update()
+                    .set("isPremium", true)
+                    .set("premiumTier", "PREMIUM")
+                    .set("premiumExpiresAt", expiresAt)
+                    .set("updatedAt", now)
+                    .addToSet("fulfilledPaymentOrders", tx.getOrderCode());
+
+            UpdateResult userResult = mongoTemplate.updateFirst(userQuery, premiumUpdate, User.class);
+            if (userResult.getMatchedCount() == 0 && userRepository.findById(tx.getUserId()).isEmpty()) {
+                throw new ResourceNotFoundException("Không tìm thấy tài khoản để kích hoạt Premium.");
+            }
+
+            Query txQuery = new Query(Criteria.where("orderCode").is(tx.getOrderCode()));
+            mongoTemplate.updateFirst(txQuery, new Update().set("credited", true), WalletTransaction.class);
+            tx.setCredited(true);
+
+            log.info("[PREMIUM_PAYMENT_FULFILLED] Activated Premium for user {} from PayOS orderCode {}",
+                    tx.getUserId(), tx.getOrderCode());
+        } catch (Exception ex) {
+            log.error("[PREMIUM_PAYMENT_ERROR] Failed to fulfill Premium for user {} orderCode {}: {}",
                     tx.getUserId(), tx.getOrderCode(), ex.getMessage(), ex);
             throw ex;
         }

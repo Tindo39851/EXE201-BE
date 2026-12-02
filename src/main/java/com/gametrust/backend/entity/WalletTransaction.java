@@ -28,6 +28,10 @@ public class WalletTransaction {
 
     private String method = "QR";
 
+    // WALLET_TOPUP (legacy/default) or PREMIUM_SUBSCRIPTION.
+    // Missing values in older MongoDB documents are treated as WALLET_TOPUP.
+    private String purpose = "WALLET_TOPUP";
+
     private String status = "PENDING"; // PENDING, SUCCESS, CANCELLED, FAILED
 
     private String paymentLinkId;
@@ -126,6 +130,14 @@ public class WalletTransaction {
 
     public void setMethod(String method) {
         this.method = method;
+    }
+
+    public String getPurpose() {
+        return purpose;
+    }
+
+    public void setPurpose(String purpose) {
+        this.purpose = purpose;
     }
 
     public String getStatus() {

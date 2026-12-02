@@ -2,6 +2,8 @@ package com.gametrust.backend.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gametrust.backend.dto.payment.CreatePaymentRequest;
+import com.gametrust.backend.dto.payment.PaymentResponse;
+import com.gametrust.backend.entity.User;
 import com.gametrust.backend.entity.WalletTransaction;
 import com.gametrust.backend.exception.BadRequestException;
 import com.gametrust.backend.exception.UnauthorizedException;
@@ -13,9 +15,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.core.env.Environment;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Update;
 import vn.payos.PayOS;
 
 import java.time.Instant;
@@ -23,6 +27,8 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -80,6 +86,59 @@ class PaymentServiceTest {
         assertThrows(BadRequestException.class, () ->
                 paymentService.createPaymentLink(request, "user123", "User")
         );
+    }
+
+    @Test
+    @DisplayName("Should create a fixed 49,000 VND direct Premium PayOS order")
+    void shouldCreateDirectPremiumOrder() {
+        when(transactionRepository.countByUserIdAndStatusAndCreatedAtAfter(anyString(), eq("PENDING"), any(Instant.class)))
+                .thenReturn(0L);
+        when(transactionRepository.findByOrderCode(anyLong())).thenReturn(Optional.empty());
+        when(transactionRepository.findByDescription(anyString())).thenReturn(Optional.empty());
+        when(environment.getProperty("app.frontend.url", "http://localhost:3000")).thenReturn("http://localhost:3000");
+        when(environment.getProperty("payos.client-id", "")).thenReturn("");
+        when(environment.getProperty("payos.checksum-key", "")).thenReturn("");
+
+        PaymentResponse response = paymentService.createPremiumPaymentLink("user123", "User");
+
+        ArgumentCaptor<WalletTransaction> transactionCaptor = ArgumentCaptor.forClass(WalletTransaction.class);
+        verify(transactionRepository).save(transactionCaptor.capture());
+        WalletTransaction transaction = transactionCaptor.getValue();
+        assertEquals(49000, response.getAmountVnd());
+        assertEquals(49000, transaction.getAmountVnd());
+        assertEquals(PaymentService.PURPOSE_PREMIUM_SUBSCRIPTION, transaction.getPurpose());
+        assertEquals("PENDING", transaction.getStatus());
+    }
+
+    @Test
+    @DisplayName("Successful Premium payment grants entitlement without crediting wallet")
+    void shouldFulfillPremiumPaymentWithoutCreditingWallet() {
+        WalletTransaction tx = new WalletTransaction(889900L, "owner-id", "Owner", 1.93, 49000, "GT889900");
+        tx.setPurpose(PaymentService.PURPOSE_PREMIUM_SUBSCRIPTION);
+        tx.setStatus("SUCCESS");
+
+        User user = new User();
+        user.setId("owner-id");
+        user.setUsername("Owner");
+        user.setWalletBalance(125000);
+        when(userRepository.findById("owner-id")).thenReturn(Optional.of(user));
+        when(mongoTemplate.updateFirst(any(), any(), eq(User.class)))
+                .thenReturn(UpdateResult.acknowledged(1L, 1L, null));
+        when(mongoTemplate.updateFirst(any(), any(), eq(WalletTransaction.class)))
+                .thenReturn(UpdateResult.acknowledged(1L, 1L, null));
+
+        paymentService.ensureUserBalanceCredited(tx);
+
+        ArgumentCaptor<Update> userUpdateCaptor = ArgumentCaptor.forClass(Update.class);
+        verify(mongoTemplate).updateFirst(any(), userUpdateCaptor.capture(), eq(User.class));
+        org.bson.Document updateDocument = userUpdateCaptor.getValue().getUpdateObject();
+        org.bson.Document setDocument = updateDocument.get("$set", org.bson.Document.class);
+        org.bson.Document incDocument = updateDocument.get("$inc", org.bson.Document.class);
+        assertEquals(Boolean.TRUE, setDocument.get("isPremium"));
+        assertEquals("PREMIUM", setDocument.get("premiumTier"));
+        assertTrue(incDocument == null || !incDocument.containsKey("walletBalance"));
+        assertTrue(tx.isCredited());
+        assertFalse(updateDocument.isEmpty());
     }
 
     @Test
